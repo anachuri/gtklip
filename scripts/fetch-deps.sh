@@ -1,0 +1,73 @@
+#!/bin/sh
+# Downloads ONNX Runtime and the CLIP ViT-B/32 ONNX weights used by gtclip.
+# URLs checked against the upstream release pages on 2026-12-19.
+set -eu
+
+root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
+mkdir -p "$root/models" "$root/third_party"
+
+ort_url="https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz"
+if [ ! -f "$root/third_party/onnxruntime/lib/libonnxruntime.so" ]; then
+  tmp=$(mktemp -d)
+  echo "Descargando ONNX Runtime 1.32.0…"
+  curl -fL --retry 3 -o "$tmp/ort.tgz" "$ort_url"
+  tar -xzf "$tmp/ort.tgz" -C "$tmp"
+  rm -rf "$root/third_party/onnxruntime"
+  mv "$tmp/onnxruntime-linux-x64-1.32.0" "$root/third_party/onnxruntime"
+  rm -rf "$tmp"
+fi
+
+base="https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main"
+fetch() {
+  url=$1
+  dest=$2
+  bytes=$3
+  if [ -f "$dest" ] && [ "$(wc -c < "$dest")" -eq "$bytes" ]; then
+    echo "Ya está $dest"
+    return
+  fi
+  echo "Descargando $dest…"
+  curl -fL --retry 3 -C - -o "$dest" "$url"
+  got=$(wc -c < "$dest")
+  if [ "$got" -ne "$bytes" ]; then
+    echo "Tamaño inesperado de $dest: $got (se esperaban $bytes)" >&2
+    exit 1
+  fi
+}
+
+# Sizes are the Git LFS sizes published for these files.
+fetch "$base/onnx/vision_model.onnx" "$root/models/clip-vision.onnx" 351685709
+fetch "$base/onnx/text_model.onnx" "$root/models/clip-text.onnx" 254058553
+
+if [ ! -s "$root/models/vocab.json" ]; then
+  curl -fL --retry 3 -o "$root/models/vocab.json" "$base/vocab.json"
+fi
+if [ ! -s "$root/models/merges.txt" ]; then
+  curl -fL --retry 3 -o "$root/models/merges.txt" "$base/merges.txt"
+fi
+
+mbase="https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main"
+fetch "$mbase/onnx/model.onnx" "$root/models/mclip-text.onnx" 539049415
+fetch "$mbase/vocab.txt" "$root/models/mclip-vocab.txt" 995526
+fetch "$mbase/2_Dense/model.safetensors" "$root/models/mclip-dense.safetensors" 1572984
+
+dense="$root/models/mclip-dense.bin"
+if [ ! -f "$dense" ] || [ "$(wc -c < "$dense")" -ne 1572864 ]; then
+  python3 - "$root/models/mclip-dense.safetensors" "$dense" << 'PY'
+import json, struct, sys
+src, dest = sys.argv[1], sys.argv[2]
+data = open(src, "rb").read()
+n = struct.unpack_from("<Q", data, 0)[0]
+header = json.loads(data[8:8 + n])
+tensor = header["linear.weight"]
+if tensor["dtype"] != "F32" or tensor["shape"] != [512, 768]:
+    raise SystemExit("se esperaba linear.weight F32 [512, 768]")
+start, end = tensor["data_offsets"]
+raw = data[8 + n + start:8 + n + end]
+if len(raw) != 1572864:
+    raise SystemExit("tamaño de la matriz: %d" % len(raw))
+open(dest, "wb").write(raw)
+PY
+fi
+
+echo "Listo. Compilá con: meson setup build && meson compile -C build"

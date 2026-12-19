@@ -1,0 +1,576 @@
+#define G_LOG_DOMAIN "gtclip"
+#include "ui/window.h"
+
+#include "indexer/db.h"
+#include "indexer/pipeline.h"
+#include "inference/mclip_text.h"
+#include "inference/clip_vision.h"
+#include "paths.h"
+#include "search/search.h"
+#include "ui/search_bar.h"
+
+#include <string.h>
+
+typedef enum { WORK_NONE = 0, WORK_INDEX, WORK_SEARCH } WorkKind;
+
+typedef struct {
+    GtkWidget *window;
+    GtkWidget *choose;
+    GtkWidget *search;
+    GtkWidget *status;
+    GtkWidget *progress;
+    GtkWidget *flow;
+
+    GtclipDb *db;
+    ClipVision *vision;
+    MclipText *text;
+    char *models_dir;
+    char *cache_dir;
+    char *folder;
+    char *query;
+    char *next_query;
+
+    GMutex mu;
+    GThread *thread;
+    guint poll_id;
+    gboolean closing;
+    WorkKind kind;
+    gboolean worker_done;
+    gboolean worker_ok;
+    char *worker_status;
+    double worker_fraction;
+    char *worker_error;
+    int videos_ok;
+    int videos_failed;
+    int frames_indexed;
+    GPtrArray *hits;
+    GCancellable *cancel;
+} AppState;
+
+static void set_status(AppState *state, const char *text) {
+    gtk_label_set_text(GTK_LABEL(state->status), text);
+}
+
+static char *format_timestamp(double seconds) {
+    if (seconds < 0) {
+        seconds = 0;
+    }
+    int total = (int)(seconds + 0.5);
+    int h = total / 3600;
+    int m = (total % 3600) / 60;
+    int s = total % 60;
+    if (h > 0) {
+        return g_strdup_printf("%d:%02d:%02d", h, m, s);
+    }
+    return g_strdup_printf("%d:%02d", m, s);
+}
+
+static void clear_results(AppState *state) {
+    GtkWidget *child = NULL;
+    while ((child = gtk_widget_get_first_child(state->flow)) != NULL) {
+        gtk_flow_box_remove(GTK_FLOW_BOX(state->flow), child);
+    }
+}
+
+static gboolean try_spawn(char **argv, GError **error) {
+    return g_spawn_async(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+                         NULL, NULL, NULL, error);
+}
+
+static void open_video(AppState *state, const SearchHit *hit) {
+    char start[64];
+    g_snprintf(start, sizeof start, "%.3f", hit->timestamp_seconds);
+    GError *error = NULL;
+    gboolean opened = FALSE;
+
+    if (g_find_program_in_path("mpv") != NULL) {
+        char *argv[] = {"mpv", "--start", start, hit->video_path, NULL};
+        opened = try_spawn(argv, &error);
+    }
+    if (!opened && g_find_program_in_path("vlc") != NULL) {
+        g_clear_error(&error);
+        char *argv[] = {"vlc", "--start-time", start, hit->video_path, NULL};
+        opened = try_spawn(argv, &error);
+    }
+    if (!opened) {
+        g_clear_error(&error);
+        char *argv[] = {"xdg-open", hit->video_path, NULL};
+        opened = try_spawn(argv, &error);
+    }
+
+    g_autofree char *ts = format_timestamp(hit->timestamp_seconds);
+    g_autofree char *base = g_path_get_basename(hit->video_path);
+    if (opened) {
+        g_autofree char *message = g_strdup_printf("Abriendo %s en %s", base, ts);
+        set_status(state, message);
+    } else {
+        g_autofree char *message =
+            g_strdup_printf("No se pudo abrir el video: %s", error != NULL ? error->message : "error desconocido");
+        set_status(state, message);
+        g_clear_error(&error);
+    }
+}
+
+static void on_thumb_clicked(GtkButton *button, gpointer user_data) {
+    AppState *state = user_data;
+    SearchHit *hit = g_object_get_data(G_OBJECT(button), "hit");
+    if (hit != NULL) {
+        open_video(state, hit);
+    }
+}
+
+static void show_hits(AppState *state, GPtrArray *hits) {
+    clear_results(state);
+    if (hits == NULL || hits->len == 0) {
+        set_status(state, "No hay escenas para esa búsqueda.");
+        if (hits != NULL) {
+            g_ptr_array_free(hits, TRUE);
+        }
+        return;
+    }
+
+    for (guint i = 0; i < hits->len; i++) {
+        SearchHit *hit = hits->pdata[i];
+        g_autofree char *base = g_path_get_basename(hit->video_path);
+        g_autofree char *ts = format_timestamp(hit->timestamp_seconds);
+        g_autofree char *caption = g_strdup_printf("%s\n%s  ·  %.3f", base, ts, hit->score);
+        g_autofree char *tip = g_strdup_printf("%s\n%s\nsimilitud %.3f", hit->video_path, ts, hit->score);
+
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        GtkWidget *picture = gtk_picture_new_for_filename(hit->thumbnail_path);
+        gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
+        gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
+        gtk_widget_set_size_request(picture, 176, 132);
+        gtk_box_append(GTK_BOX(box), picture);
+
+        GtkWidget *label = gtk_label_new(caption);
+        gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+        gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+        gtk_label_set_max_width_chars(GTK_LABEL(label), 22);
+        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+        gtk_box_append(GTK_BOX(box), label);
+
+        GtkWidget *button = gtk_button_new();
+        gtk_button_set_child(GTK_BUTTON(button), box);
+        gtk_widget_set_tooltip_text(button, tip);
+        gtk_widget_set_halign(button, GTK_ALIGN_START);
+        gtk_widget_set_valign(button, GTK_ALIGN_START);
+        g_object_set_data_full(G_OBJECT(button), "hit", hit, (GDestroyNotify)search_hit_free);
+        g_signal_connect(button, "clicked", G_CALLBACK(on_thumb_clicked), state);
+        gtk_flow_box_insert(GTK_FLOW_BOX(state->flow), button, -1);
+        hits->pdata[i] = NULL;
+    }
+    g_autofree char *message = g_strdup_printf("%u resultados, del más parecido al menos.", hits->len);
+    set_status(state, message);
+    g_ptr_array_free(hits, TRUE);
+}
+
+static void refresh_idle_status(AppState *state) {
+    int count = state->db != NULL ? db_frame_count(state->db) : 0;
+    gtk_widget_set_sensitive(state->choose, TRUE);
+    gtk_widget_set_visible(state->progress, FALSE);
+    gtclip_search_bar_set_enabled(state->search, count > 0);
+    if (count <= 0) {
+        if (state->models_dir == NULL) {
+            set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh y volvé a abrir la app.");
+        } else {
+            set_status(state, "Elegí una carpeta con videos (.mp4, .mkv, .webm) para indexarla.");
+        }
+        return;
+    }
+    gtclip_search_bar_set_enabled(state->search, TRUE);
+    g_autofree char *folder = db_meta_get(state->db, "folder");
+    g_autofree char *message =
+        g_strdup_printf("Índice con %d escenas%s%s. Escribí una descripción o elegí otra carpeta para reindexar.",
+                        count, folder != NULL ? " de " : "", folder != NULL ? folder : "");
+    set_status(state, message);
+}
+
+static void progress_from_worker(const char *status, double fraction, gpointer user_data) {
+    AppState *state = user_data;
+    g_mutex_lock(&state->mu);
+    g_free(state->worker_status);
+    state->worker_status = g_strdup(status);
+    state->worker_fraction = fraction;
+    g_mutex_unlock(&state->mu);
+}
+
+static gpointer index_thread(gpointer data) {
+    AppState *state = data;
+    IndexRequest request = {
+        .db = state->db,
+        .vision = &state->vision,
+        .models_dir = state->models_dir,
+        .folder = state->folder,
+        .cache_dir = state->cache_dir,
+        .cancellable = state->cancel,
+        .progress = progress_from_worker,
+        .progress_data = state,
+    };
+    GError *error = NULL;
+    gboolean ok = index_folder(&request, &error);
+
+    g_mutex_lock(&state->mu);
+    state->worker_ok = ok;
+    state->videos_ok = request.videos_ok;
+    state->videos_failed = request.videos_failed;
+    state->frames_indexed = request.frames_indexed;
+    g_free(state->worker_error);
+    state->worker_error = error != NULL ? g_strdup(error->message) : NULL;
+    if (!ok && state->worker_status == NULL && state->worker_error != NULL) {
+        state->worker_status = g_strdup(state->worker_error);
+    }
+    state->worker_done = TRUE;
+    g_mutex_unlock(&state->mu);
+    g_clear_error(&error);
+    return NULL;
+}
+
+static gpointer search_thread(gpointer data) {
+    AppState *state = data;
+    GError *error = NULL;
+    GPtrArray *hits = NULL;
+    gboolean ok = TRUE;
+
+    if (state->text == NULL) {
+        progress_from_worker("Cargando modelo de texto…", 0.2, state);
+        g_autofree char *model = g_build_filename(state->models_dir, "mclip-text.onnx", NULL);
+        g_autofree char *vocab = g_build_filename(state->models_dir, "mclip-vocab.txt", NULL);
+        g_autofree char *dense = g_build_filename(state->models_dir, "mclip-dense.bin", NULL);
+        state->text = mclip_text_create(model, vocab, dense, &error);
+        if (state->text == NULL) {
+            ok = FALSE;
+        }
+    }
+    if (ok) {
+        progress_from_worker("Buscando…", 0.65, state);
+        hits = search_query(state->text, state->db, state->query, 48, &error);
+        ok = hits != NULL;
+    }
+
+    g_mutex_lock(&state->mu);
+    state->worker_ok = ok;
+    state->hits = hits;
+    g_free(state->worker_error);
+    state->worker_error = error != NULL ? g_strdup(error->message) : NULL;
+    state->worker_fraction = 1.0;
+    state->worker_done = TRUE;
+    g_mutex_unlock(&state->mu);
+    g_clear_error(&error);
+    return NULL;
+}
+
+static gboolean poll_worker(gpointer data);
+
+static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
+    g_mutex_lock(&state->mu);
+    state->worker_done = FALSE;
+    state->worker_ok = FALSE;
+    state->worker_fraction = 0;
+    g_free(state->worker_error);
+    state->worker_error = NULL;
+    g_free(state->worker_status);
+    state->worker_status = g_strdup(kind == WORK_INDEX ? "Preparando indexado…" : "Preparando búsqueda…");
+    state->kind = kind;
+    g_mutex_unlock(&state->mu);
+
+    if (state->cancel != NULL) {
+        g_object_unref(state->cancel);
+    }
+    state->cancel = g_cancellable_new();
+    gtk_widget_set_sensitive(state->choose, FALSE);
+    if (kind == WORK_INDEX) {
+        gtclip_search_bar_set_enabled(state->search, FALSE);
+    }
+    gtk_widget_set_visible(state->progress, TRUE);
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->progress), 0);
+    set_status(state, kind == WORK_INDEX ? "Preparando indexado…" : "Preparando búsqueda…");
+    state->thread = g_thread_new("gtclip-worker", func, state);
+    state->poll_id = g_timeout_add(100, poll_worker, state);
+}
+
+static void finish_worker(AppState *state) {
+    WorkKind kind = state->kind;
+    gboolean ok = state->worker_ok;
+    g_autofree char *worker_error = g_steal_pointer(&state->worker_error);
+    GPtrArray *hits = state->hits;
+    state->hits = NULL;
+    state->kind = WORK_NONE;
+
+    if (state->closing) {
+        if (hits != NULL) {
+            for (guint i = 0; i < hits->len; i++) {
+                search_hit_free(hits->pdata[i]);
+            }
+            g_ptr_array_free(hits, TRUE);
+        }
+        return;
+    }
+
+    if (kind == WORK_SEARCH) {
+        if (state->next_query != NULL && g_strcmp0(state->next_query, state->query) != 0) {
+            gboolean empty = state->next_query[0] == '\0';
+            g_free(state->query);
+            state->query = g_steal_pointer(&state->next_query);
+            if (hits != NULL) {
+                for (guint i = 0; i < hits->len; i++) {
+                    search_hit_free(hits->pdata[i]);
+                }
+                g_ptr_array_free(hits, TRUE);
+            }
+            if (empty) {
+                clear_results(state);
+                refresh_idle_status(state);
+                return;
+            }
+            start_worker(state, WORK_SEARCH, search_thread);
+            return;
+        }
+        g_clear_pointer(&state->next_query, g_free);
+        if (!ok) {
+            set_status(state, worker_error != NULL ? worker_error : "La búsqueda falló.");
+            refresh_idle_status(state);
+            if (worker_error != NULL) {
+                set_status(state, worker_error);
+            }
+            gtk_widget_set_visible(state->progress, FALSE);
+            return;
+        }
+        show_hits(state, hits);
+        gtk_widget_set_sensitive(state->choose, TRUE);
+        gtclip_search_bar_set_enabled(state->search, TRUE);
+        gtk_widget_set_visible(state->progress, FALSE);
+        return;
+    }
+
+    if (!ok) {
+        set_status(state, worker_error != NULL ? worker_error : "El indexado falló.");
+    }
+    refresh_idle_status(state);
+    if (!ok && worker_error != NULL) {
+        set_status(state, worker_error);
+    }
+}
+
+static gboolean poll_worker(gpointer data) {
+    AppState *state = data;
+    g_mutex_lock(&state->mu);
+    g_autofree char *status = g_strdup(state->worker_status);
+    double fraction = state->worker_fraction;
+    gboolean done = state->worker_done;
+    g_mutex_unlock(&state->mu);
+
+    if (status != NULL && !state->closing) {
+        set_status(state, status);
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->progress), CLAMP(fraction, 0.0, 1.0));
+    }
+    if (!done) {
+        return G_SOURCE_CONTINUE;
+    }
+
+    if (state->thread != NULL) {
+        g_thread_join(state->thread);
+        state->thread = NULL;
+    }
+    state->poll_id = 0;
+    finish_worker(state);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_search(const char *query, gpointer user_data) {
+    AppState *state = user_data;
+    if (state->db == NULL || state->kind == WORK_INDEX) {
+        return;
+    }
+    const char *trimmed = query;
+    while (*trimmed == ' ' || *trimmed == '\t') {
+        trimmed++;
+    }
+    if (*trimmed == '\0') {
+        if (state->thread != NULL) {
+            g_free(state->next_query);
+            state->next_query = g_strdup("");
+            return;
+        }
+        clear_results(state);
+        refresh_idle_status(state);
+        return;
+    }
+    if (state->models_dir == NULL) {
+        set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh.");
+        return;
+    }
+    if (state->thread != NULL) {
+        g_free(state->next_query);
+        state->next_query = g_strdup(trimmed);
+        return;
+    }
+    if (g_strcmp0(state->query, trimmed) == 0 && state->kind == WORK_NONE) {
+        GtkWidget *child = gtk_widget_get_first_child(state->flow);
+        if (child != NULL) {
+            return;
+        }
+    }
+    g_free(state->query);
+    state->query = g_strdup(trimmed);
+    start_worker(state, WORK_SEARCH, search_thread);
+}
+
+static void on_folder_response(GtkNativeDialog *dialog, int response, gpointer user_data) {
+    AppState *state = user_data;
+    if (response == GTK_RESPONSE_ACCEPT && state->thread == NULL && state->db != NULL) {
+        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        if (file != NULL) {
+            g_free(state->folder);
+            state->folder = g_file_get_path(file);
+            g_object_unref(file);
+            if (state->folder != NULL) {
+                clear_results(state);
+                start_worker(state, WORK_INDEX, index_thread);
+            }
+        }
+    }
+    gtk_native_dialog_destroy(dialog);
+}
+
+static void on_choose_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    AppState *state = user_data;
+    if (state->thread != NULL) {
+        return;
+    }
+    if (state->db == NULL) {
+        set_status(state, "La base de datos no está disponible.");
+        return;
+    }
+    if (state->models_dir == NULL) {
+        set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh antes de indexar.");
+        return;
+    }
+    GtkFileChooserNative *native = gtk_file_chooser_native_new(
+        "Elegir carpeta de videos", GTK_WINDOW(state->window), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "_Abrir",
+        "_Cancelar");
+    gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(native), TRUE);
+    g_signal_connect(native, "response", G_CALLBACK(on_folder_response), state);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(native));
+}
+
+static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    AppState *state = user_data;
+    state->closing = TRUE;
+    if (state->poll_id != 0) {
+        g_source_remove(state->poll_id);
+        state->poll_id = 0;
+    }
+    if (state->cancel != NULL) {
+        g_cancellable_cancel(state->cancel);
+    }
+    if (state->thread != NULL) {
+        g_thread_join(state->thread);
+        state->thread = NULL;
+    }
+}
+
+static void state_free(gpointer data) {
+    AppState *state = data;
+    db_close(state->db);
+    clip_vision_free(state->vision);
+    mclip_text_free(state->text);
+    g_free(state->models_dir);
+    g_free(state->cache_dir);
+    g_free(state->folder);
+    g_free(state->query);
+    g_free(state->next_query);
+    g_free(state->worker_status);
+    g_free(state->worker_error);
+    if (state->hits != NULL) {
+        for (guint i = 0; i < state->hits->len; i++) {
+            search_hit_free(state->hits->pdata[i]);
+        }
+        g_ptr_array_free(state->hits, TRUE);
+    }
+    if (state->cancel != NULL) {
+        g_object_unref(state->cancel);
+    }
+    g_mutex_clear(&state->mu);
+    g_free(state);
+}
+
+GtkWidget *gtclip_window_new(GtkApplication *app) {
+    AppState *state = g_new0(AppState, 1);
+    g_mutex_init(&state->mu);
+    state->models_dir = gtclip_models_dir();
+    state->cache_dir = gtclip_cache_dir();
+    g_mkdir_with_parents(state->cache_dir, 0700);
+
+    g_autofree char *db_path = gtclip_db_path();
+    GError *error = NULL;
+    state->db = db_init(db_path, &error);
+
+    GtkWidget *window = gtk_application_window_new(app);
+    state->window = window;
+    gtk_window_set_title(GTK_WINDOW(window), "gtclip");
+    gtk_window_set_default_size(GTK_WINDOW(window), 1100, 720);
+    g_object_set_data_full(G_OBJECT(window), "state", state, state_free);
+    g_signal_connect(window, "destroy", G_CALLBACK(on_window_destroy), state);
+
+    GtkWidget *header = gtk_header_bar_new();
+    GtkWidget *titles = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    GtkWidget *title = gtk_label_new("gtclip");
+    GtkWidget *subtitle = gtk_label_new("Búsqueda semántica de video");
+    gtk_widget_add_css_class(subtitle, "dim-label");
+    gtk_box_append(GTK_BOX(titles), title);
+    gtk_box_append(GTK_BOX(titles), subtitle);
+    gtk_header_bar_set_title_widget(GTK_HEADER_BAR(header), titles);
+    gtk_window_set_titlebar(GTK_WINDOW(window), header);
+
+    state->choose = gtk_button_new_with_label("Elegir carpeta");
+    g_signal_connect(state->choose, "clicked", G_CALLBACK(on_choose_clicked), state);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(header), state->choose);
+
+    GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(root, 12);
+    gtk_widget_set_margin_bottom(root, 12);
+    gtk_widget_set_margin_start(root, 12);
+    gtk_widget_set_margin_end(root, 12);
+
+    state->search = gtclip_search_bar_new(on_search, state);
+    gtk_box_append(GTK_BOX(root), state->search);
+
+    state->progress = gtk_progress_bar_new();
+    gtk_widget_set_visible(state->progress, FALSE);
+    gtk_box_append(GTK_BOX(root), state->progress);
+
+    state->status = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(state->status), 0);
+    gtk_label_set_wrap(GTK_LABEL(state->status), TRUE);
+    gtk_label_set_selectable(GTK_LABEL(state->status), TRUE);
+    gtk_box_append(GTK_BOX(root), state->status);
+
+    state->flow = gtk_flow_box_new();
+    gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(state->flow), GTK_SELECTION_NONE);
+    gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(state->flow), FALSE);
+    gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(state->flow), 8);
+    gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(state->flow), 8);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(state->flow), 2);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(state->flow), 6);
+    gtk_widget_set_halign(state->flow, GTK_ALIGN_START);
+    gtk_widget_set_valign(state->flow, GTK_ALIGN_START);
+
+    GtkWidget *scrolled = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), state->flow);
+    gtk_widget_set_vexpand(scrolled, TRUE);
+    gtk_box_append(GTK_BOX(root), scrolled);
+    gtk_window_set_child(GTK_WINDOW(window), root);
+
+    if (state->db == NULL) {
+        set_status(state, error != NULL ? error->message : "No se pudo abrir la base de datos.");
+        gtclip_search_bar_set_enabled(state->search, FALSE);
+        g_clear_error(&error);
+    } else {
+        refresh_idle_status(state);
+    }
+    return window;
+}

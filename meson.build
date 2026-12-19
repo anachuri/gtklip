@@ -1,0 +1,142 @@
+project(
+  'gtclip',
+  'c',
+  version: '0.1.0',
+  default_options: ['c_std=c11', 'warning_level=2'],
+)
+
+fs = import('fs')
+cc = meson.get_compiler('c')
+
+gtk = dependency('gtk4')
+pixbuf = dependency('gdk-pixbuf-2.0')
+glib = dependency('glib-2.0')
+libm = cc.find_library('m', required: false)
+
+sqlite = dependency('sqlite3', required: false)
+if not sqlite.found()
+  sqlite_lib = cc.find_library('sqlite3', required: false)
+  if sqlite_lib.found() and cc.has_header('sqlite3.h')
+    sqlite = declare_dependency(dependencies: sqlite_lib)
+  else
+    foreach soname : [
+      '/usr/lib/x86_64-linux-gnu/libsqlite3.so.0',
+      '/lib/x86_64-linux-gnu/libsqlite3.so.0',
+      '/usr/lib64/libsqlite3.so.0',
+      '/usr/lib/libsqlite3.so.0',
+    ]
+      if not sqlite.found() and fs.exists(soname)
+        sqlite = declare_dependency(
+          include_directories: include_directories('third_party/sqlite'),
+          link_args: [soname],
+        )
+      endif
+    endforeach
+  endif
+endif
+if not sqlite.found()
+  error('No se encontró SQLite. Instalá libsqlite3-dev (pkg-config sqlite3) o libsqlite3.so.0.')
+endif
+
+ort = dependency('onnxruntime', required: false)
+if not ort.found()
+  ort = dependency('libonnxruntime', required: false)
+endif
+ort_rpath = ''
+if not ort.found()
+  ort_libdir = meson.current_source_dir() / 'third_party' / 'onnxruntime' / 'lib'
+  if not fs.exists('third_party/onnxruntime/lib/libonnxruntime.so')
+    error('No se encontró ONNX Runtime. Instalá un .pc onnxruntime o ejecutá scripts/fetch-deps.sh.')
+  endif
+  ort = declare_dependency(
+    include_directories: include_directories('third_party/onnxruntime/include'),
+    link_args: ['-L' + ort_libdir, '-lonnxruntime'],
+  )
+  ort_rpath = ort_libdir
+endif
+
+inc = include_directories('src')
+core = files(
+  'src/common.c',
+  'src/paths.c',
+  'src/indexer/db.c',
+  'src/indexer/frame_extractor.c',
+  'src/indexer/pipeline.c',
+  'src/search/cosine_similarity.c',
+  'src/search/search.c',
+  'src/inference/ort_util.c',
+  'src/inference/clip_vision.c',
+  'src/inference/mclip_text.c',
+)
+
+executable(
+  'gtclip',
+  sources: ['src/main.c', 'src/ui/window.c', 'src/ui/search_bar.c', core],
+  include_directories: inc,
+  dependencies: [gtk, pixbuf, glib, sqlite, ort, libm],
+  build_rpath: ort_rpath,
+  install: true,
+)
+
+test_cosine = executable(
+  'test_cosine',
+  sources: ['tests/test_cosine.c', 'src/search/cosine_similarity.c'],
+  include_directories: inc,
+  dependencies: [libm],
+)
+test('cosine', test_cosine)
+
+test_db = executable(
+  'test_db',
+  sources: ['tests/test_db.c', 'src/common.c', 'src/indexer/db.c'],
+  include_directories: inc,
+  dependencies: [glib, sqlite, libm],
+)
+test('db', test_db)
+
+test_frames = executable(
+  'test_frames',
+  sources: ['tests/test_frames.c', 'src/common.c', 'src/indexer/frame_extractor.c'],
+  include_directories: inc,
+  dependencies: [glib, libm],
+)
+test('frames', test_frames)
+
+test_tokenizer = executable(
+  'test_tokenizer',
+  sources: [
+    'tests/test_tokenizer.c',
+    'src/common.c',
+    'src/paths.c',
+    'src/inference/ort_util.c',
+    'src/inference/clip_text.c',
+  ],
+  include_directories: inc,
+  dependencies: [glib, ort, libm],
+  build_rpath: ort_rpath,
+)
+test('tokenizer', test_tokenizer, timeout: 60)
+
+test_mclip = executable(
+  'test_mclip',
+  sources: [
+    'tests/test_mclip.c',
+    'src/common.c',
+    'src/paths.c',
+    'src/inference/ort_util.c',
+    'src/inference/mclip_text.c',
+  ],
+  include_directories: inc,
+  dependencies: [glib, ort, libm],
+  build_rpath: ort_rpath,
+)
+test('mclip', test_mclip, timeout: 30)
+
+test_semantic = executable(
+  'test_semantic',
+  sources: ['tests/test_semantic.c', core],
+  include_directories: inc,
+  dependencies: [glib, pixbuf, dependency('gio-2.0'), sqlite, ort, libm],
+  build_rpath: ort_rpath,
+)
+test('semantic', test_semantic, timeout: 900)

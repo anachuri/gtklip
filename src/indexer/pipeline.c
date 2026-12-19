@@ -1,0 +1,235 @@
+#define G_LOG_DOMAIN "gtclip"
+#include "indexer/pipeline.h"
+
+#include "indexer/frame_extractor.h"
+
+#include <glib/gstdio.h>
+#include <string.h>
+
+static void report(IndexRequest *request, const char *status, double fraction) {
+    if (request->progress != NULL) {
+        request->progress(status, fraction, request->progress_data);
+    }
+}
+
+static gboolean cancelled(IndexRequest *request) {
+    return request->cancellable != NULL && g_cancellable_is_cancelled(request->cancellable);
+}
+
+static void rm_rf(const char *path) {
+    if (!g_file_test(path, G_FILE_TEST_EXISTS)) {
+        return;
+    }
+    if (g_file_test(path, G_FILE_TEST_IS_DIR) && !g_file_test(path, G_FILE_TEST_IS_SYMLINK)) {
+        GDir *dir = g_dir_open(path, 0, NULL);
+        if (dir != NULL) {
+            const char *name = NULL;
+            while ((name = g_dir_read_name(dir)) != NULL) {
+                g_autofree char *child = g_build_filename(path, name, NULL);
+                rm_rf(child);
+            }
+            g_dir_close(dir);
+        }
+        g_rmdir(path);
+    } else {
+        g_unlink(path);
+    }
+}
+
+static gboolean is_video_name(const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (dot == NULL) {
+        return FALSE;
+    }
+    return g_ascii_strcasecmp(dot, ".mp4") == 0 || g_ascii_strcasecmp(dot, ".mkv") == 0 ||
+           g_ascii_strcasecmp(dot, ".webm") == 0;
+}
+
+static void scan_dir(const char *dir, GPtrArray *videos) {
+    GDir *handle = g_dir_open(dir, 0, NULL);
+    if (handle == NULL) {
+        return;
+    }
+    const char *name = NULL;
+    while ((name = g_dir_read_name(handle)) != NULL) {
+        if (name[0] == '.') {
+            continue;
+        }
+        char *path = g_build_filename(dir, name, NULL);
+        if (g_file_test(path, G_FILE_TEST_IS_SYMLINK)) {
+            g_free(path);
+            continue;
+        }
+        if (g_file_test(path, G_FILE_TEST_IS_DIR)) {
+            scan_dir(path, videos);
+            g_free(path);
+        } else if (is_video_name(name) && g_file_test(path, G_FILE_TEST_IS_REGULAR)) {
+            g_ptr_array_add(videos, path);
+        } else {
+            g_free(path);
+        }
+    }
+    g_dir_close(handle);
+}
+
+static int cmp_path(gconstpointer a, gconstpointer b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return g_strcmp0(sa, sb);
+}
+
+static char *frame_dir_for(const char *cache_dir, const char *video_path) {
+    g_autofree char *base = g_path_get_basename(video_path);
+    for (char *p = base; *p != '\0'; p++) {
+        if (*p == '/' || *p == '\\') {
+            *p = '_';
+        }
+    }
+    g_autofree char *name = g_strdup_printf("%08x_%s", g_str_hash(video_path), base);
+    return g_build_filename(cache_dir, "frames", name, NULL);
+}
+
+gboolean index_folder(IndexRequest *request, GError **error) {
+    request->videos_ok = 0;
+    request->videos_failed = 0;
+    request->frames_indexed = 0;
+
+    if (request->models_dir == NULL) {
+        g_set_error(error, GTCLIP_ERROR, 1,
+                    "No están los modelos CLIP. Ejecutá scripts/fetch-deps.sh o definí GTCLIP_MODEL_DIR.");
+        return FALSE;
+    }
+    g_autofree char *model_path = g_build_filename(request->models_dir, "clip-vision.onnx", NULL);
+    if (!g_file_test(model_path, G_FILE_TEST_IS_REGULAR)) {
+        g_set_error(error, GTCLIP_ERROR, 1, "No se encontró el modelo de visión en %s", model_path);
+        return FALSE;
+    }
+    if (!g_file_test(request->folder, G_FILE_TEST_IS_DIR)) {
+        g_set_error(error, GTCLIP_ERROR, 1, "La carpeta no existe: %s", request->folder);
+        return FALSE;
+    }
+
+    GPtrArray *videos = g_ptr_array_new_with_free_func(g_free);
+    scan_dir(request->folder, videos);
+    g_ptr_array_sort(videos, cmp_path);
+    if (videos->len == 0) {
+        g_set_error(error, GTCLIP_ERROR, 1, "No hay videos .mp4, .mkv o .webm en %s", request->folder);
+        g_ptr_array_free(videos, TRUE);
+        return FALSE;
+    }
+
+    report(request, "Cargando modelo de visión…", 0.02);
+    if (*request->vision == NULL) {
+        *request->vision = clip_vision_create(model_path, error);
+        if (*request->vision == NULL) {
+            g_ptr_array_free(videos, TRUE);
+            return FALSE;
+        }
+    }
+    if (cancelled(request)) {
+        g_set_error(error, GTCLIP_ERROR, 1, "Indexado cancelado");
+        g_ptr_array_free(videos, TRUE);
+        return FALSE;
+    }
+
+    g_autofree char *frames_root = g_build_filename(request->cache_dir, "frames", NULL);
+    rm_rf(frames_root);
+    if (g_mkdir_with_parents(request->cache_dir, 0700) != 0) {
+        g_set_error(error, GTCLIP_ERROR, 1, "No se pudo crear la caché %s", request->cache_dir);
+        g_ptr_array_free(videos, TRUE);
+        return FALSE;
+    }
+    if (!db_clear(request->db, error)) {
+        g_ptr_array_free(videos, TRUE);
+        return FALSE;
+    }
+
+    g_autofree char *first_error = NULL;
+    guint total = videos->len;
+    for (guint v = 0; v < total; v++) {
+        if (cancelled(request)) {
+            g_set_error(error, GTCLIP_ERROR, 1, "Indexado cancelado");
+            g_ptr_array_free(videos, TRUE);
+            return FALSE;
+        }
+        const char *video = videos->pdata[v];
+        g_autofree char *base = g_path_get_basename(video);
+        g_autofree char *status = g_strdup_printf("Extrayendo frames (%u/%u): %s", v + 1, total, base);
+        report(request, status, (double)v / (double)total);
+
+        g_autofree char *frame_dir = frame_dir_for(request->cache_dir, video);
+        GPtrArray *frames = NULL;
+        GError *local = NULL;
+        if (!frame_extractor_extract(video, frame_dir, GTCLIP_FRAME_INTERVAL, &frames, &local)) {
+            if (first_error == NULL) {
+                first_error = g_strdup(local->message);
+            }
+            g_clear_error(&local);
+            request->videos_failed++;
+            continue;
+        }
+
+        if (!db_begin(request->db, &local)) {
+            g_propagate_error(error, local);
+            g_ptr_array_free(frames, TRUE);
+            g_ptr_array_free(videos, TRUE);
+            return FALSE;
+        }
+
+        gboolean video_ok = TRUE;
+        for (guint f = 0; f < frames->len; f++) {
+            if (cancelled(request)) {
+                db_rollback(request->db, NULL);
+                g_ptr_array_free(frames, TRUE);
+                g_ptr_array_free(videos, TRUE);
+                g_set_error(error, GTCLIP_ERROR, 1, "Indexado cancelado");
+                return FALSE;
+            }
+            GtclipFrame *frame = frames->pdata[f];
+            g_autofree char *frame_status =
+                g_strdup_printf("Indexando %s (%u/%u), frame %u/%u", base, v + 1, total, f + 1, frames->len);
+            double fraction = ((double)v + (double)(f + 1) / (double)frames->len) / (double)total;
+            report(request, frame_status, fraction);
+
+            float embedding[GTCLIP_EMBED_DIM];
+            if (!clip_vision_embed_file(*request->vision, frame->image_path, embedding, &local) ||
+                !db_insert_embedding(request->db, video, frame->timestamp_seconds, embedding, GTCLIP_EMBED_DIM,
+                                     frame->image_path, &local)) {
+                if (first_error == NULL) {
+                    first_error = g_strdup(local != NULL ? local->message : "error de frame");
+                }
+                g_clear_error(&local);
+                db_rollback(request->db, NULL);
+                video_ok = FALSE;
+                request->videos_failed++;
+                break;
+            }
+            request->frames_indexed++;
+        }
+        g_ptr_array_free(frames, TRUE);
+        if (!video_ok) {
+            continue;
+        }
+        if (!db_commit(request->db, &local)) {
+            g_propagate_error(error, local);
+            g_ptr_array_free(videos, TRUE);
+            return FALSE;
+        }
+        request->videos_ok++;
+    }
+    g_ptr_array_free(videos, TRUE);
+
+    if (request->videos_ok == 0) {
+        g_set_error(error, GTCLIP_ERROR, 1, "No se pudo indexar ningún video. %s",
+                    first_error != NULL ? first_error : "");
+        return FALSE;
+    }
+    if (!db_meta_set(request->db, "folder", request->folder, error)) {
+        return FALSE;
+    }
+    g_autofree char *done = g_strdup_printf("Listo: %d video%s, %d escenas. %d omitido%s.", request->videos_ok,
+                                            request->videos_ok == 1 ? "" : "s", request->frames_indexed,
+                                            request->videos_failed, request->videos_failed == 1 ? "" : "s");
+    report(request, done, 1.0);
+    return TRUE;
+}
