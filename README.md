@@ -74,6 +74,70 @@ La base queda en `$XDG_DATA_HOME/gtclip/index.sqlite` (normalmente `~/.local/sha
 
 Está pensado para una carpeta chica, del orden de 5 a 20 videos de unos minutos. En CPU, ViT-B/32 tarda una fracción de segundo por frame.
 
+## Base de datos
+
+El archivo es `$XDG_DATA_HOME/gtclip/index.sqlite`. No hay una tabla de videos: un archivo se identifica por su ruta absoluta, repetida en cada fila. Visión y audio no comparten el corte de tiempo. Un frame cada 2 segundos no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
+
+Elegir una carpeta borra `frames`, `transcript_segments`, `transcript_state` y reconstruye `transcript_fts`. **Transcribir audio** no toca `frames`.
+
+### `frames`
+
+Un frame de visión.
+
+| Columna | Tipo | Contenido |
+| --- | --- | --- |
+| `id` | INTEGER PK | Autoincremental |
+| `video_path` | TEXT | Ruta absoluta del video |
+| `timestamp_seconds` | REAL | Segundo del frame. El primero es 0 y el paso es 2 |
+| `embedding` | BLOB | 512 float32, ya normalizados L2 |
+| `thumbnail_path` | TEXT | JPEG en `$XDG_CACHE_HOME/gtclip/frames/` |
+
+Al buscar por imagen se leen todas las filas, se compara el coseno contra el embedding de la frase y se ordena de mayor a menor.
+
+### `meta`
+
+Pares sueltos. Hoy la única clave es `folder`, la última carpeta elegida. Sirve para el texto de estado, no para la búsqueda.
+
+| Columna | Tipo | Contenido |
+| --- | --- | --- |
+| `key` | TEXT PK | Nombre |
+| `value` | TEXT | Valor |
+
+### `transcript_segments`
+
+Un fragmento de lo que Whisper escuchó. El inicio y el fin los pone el modelo, no la grilla de 2 segundos. Puede durar un segundo o varios.
+
+| Columna | Tipo | Contenido |
+| --- | --- | --- |
+| `id` | INTEGER PK | Autoincremental. Es el `rowid` de FTS5 |
+| `video_path` | TEXT | Ruta absoluta del video |
+| `t0_seconds` | REAL | Inicio del fragmento |
+| `t1_seconds` | REAL | Fin del fragmento |
+| `text` | TEXT | Lo dicho, sin el espacio inicial que deja Whisper |
+| `thumbnail_path` | TEXT | JPEG del frame en `t0`, en `$XDG_CACHE_HOME/gtclip/transcripts/`. NULL si ffmpeg no pudo sacarlo |
+
+Cada video se escribe en una transacción. Si falla, se hace rollback y no queda a medias.
+
+### `transcript_state`
+
+Marca de que ese video ya se intentó. Sin esta fila, **Transcribir audio** lo vuelve a tomar. La cola son los `video_path` distintos de `frames` que no están acá.
+
+| Columna | Tipo | Contenido |
+| --- | --- | --- |
+| `video_path` | TEXT PK | Ruta absoluta del video |
+| `status` | TEXT | `ok` si hubo segmentos, `no-audio` si el PCM duró menos de medio segundo |
+
+Un fallo de ffmpeg o de Whisper no escribe esta fila, así que ese video se reintenta la próxima vez.
+
+### `transcript_fts`
+
+Tabla virtual FTS5, contenido externo de `transcript_segments`. Indexa solo `text`, con el tokenizador `unicode61`. Dos triggers la mantienen:
+
+- `transcript_ai`, después de un INSERT, copia `id` y `text`.
+- `transcript_ad`, después de un DELETE, borra esa fila del índice.
+
+La consulta parte la frase en palabras y envuelve cada una en comillas, para que el texto del usuario no entre como operador de FTS. El orden es `bm25` (más bajo es mejor). En la grilla esos resultados van primero, con la cita y la etiqueta “audio”. El puntaje no se mezcla con el coseno de las imágenes: son dos listas, una detrás de la otra.
+
 ## Tests
 
 ```sh
