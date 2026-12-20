@@ -1,10 +1,12 @@
 #define G_LOG_DOMAIN "gtclip"
+#include "ui/color_scheme.h"
 #include "ui/window.h"
 
 #include <gtk/gtk.h>
 
 static void activate(GtkApplication *app, gpointer user_data) {
     (void)user_data;
+    gtclip_color_scheme_install(app);
     GtkWidget *window = gtclip_window_new(app);
     gtk_window_present(GTK_WINDOW(window));
 }

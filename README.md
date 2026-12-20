@@ -29,6 +29,7 @@ El texto es [sentence-transformers/clip-ViT-B-32-multilingual-v1](https://huggin
 | `models/clip-vision.onnx` | https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/onnx/vision_model.onnx |
 | `models/mclip-text.onnx` | https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/onnx/model.onnx |
 | `models/mclip-vocab.txt` | https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/vocab.txt |
+| `models/ggml-base.bin` | https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin |
 | `models/mclip-dense.safetensors` | https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/2_Dense/model.safetensors |
 | `models/vocab.json` | https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/vocab.json |
 | `models/merges.txt` | https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/merges.txt |
@@ -68,8 +69,8 @@ La base queda en `$XDG_DATA_HOME/gtclip/index.sqlite` (normalmente `~/.local/sha
 
 1. **Elegir carpeta.** Se recorre la carpeta y sus subcarpetas, sin seguir enlaces simbólicos ni directorios ocultos. Entran `.mp4`, `.mkv` y `.webm`.
 2. La app reemplaza el índice anterior. Un video que `ffmpeg` no puede leer se saltea y el resto sigue.
-3. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca.
-4. Los resultados son una grilla ordenada por similitud coseno. El click abre el video en el timestamp del frame.
+3. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca. Si el índice todavía no tiene audio, **Transcribir audio** corre Whisper sobre los videos ya indexados, sin volver a calcular las imágenes.
+4. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el video en ese timestamp.
 
 Está pensado para una carpeta chica, del orden de 5 a 20 videos de unos minutos. En CPU, ViT-B/32 tarda una fracción de segundo por frame.
 
@@ -84,6 +85,7 @@ meson test -C build
 ## Decisiones del MVP
 
 - **GTK 4.8** no tiene `GtkFileDialog` (llegó en 4.10). La carpeta se elige con `GtkFileChooserNative`.
+- El tema claro u oscuro sale de la preferencia del sistema (`org.freedesktop.appearance` `color-scheme`). Si el portal no está, se lee `org.gnome.desktop.interface` `color-scheme`. Sin preferencia, un tema cuyo nombre termina en `-dark` deja la ventana oscura.
 - La grilla es un `GtkFlowBox` de botones. Un click alcanza para abrir el video; `GtkGridView` pedía un modelo de lista para el mismo resultado.
 - El indexado y la búsqueda corren en un hilo. La ventana solo pinta estado y resultados.
 - Los frames salen con `ffmpeg`: `fps=0.5`, escala para cubrir 224×224 y recorte central. Es el preproceso de CLIP (lado corto 224 y center crop), no un letterbox.
@@ -92,6 +94,7 @@ meson test -C build
 - El BPE de CLIP sigue en el repo para el test `tokenizer`. La búsqueda no lo usa.
 - Los embeddings se normalizan L2 antes de comparar. La similitud es el coseno.
 - Elegir otra carpeta borra el índice y los thumbnails y empieza de cero. No hay indexado incremental.
+- El audio lo transcribe whisper.cpp 1.6.2 con el modelo multilingüe `ggml-base.bin`. El idioma se detecta solo. La búsqueda de lo dicho es FTS5, no un embedding. Transcribir no recalcula los frames.
 
 ## Fuera de alcance
 

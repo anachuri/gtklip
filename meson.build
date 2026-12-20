@@ -67,13 +67,25 @@ core = files(
   'src/inference/ort_util.c',
   'src/inference/clip_vision.c',
   'src/inference/mclip_text.c',
+  'src/inference/whisper_rt.c',
+  'src/indexer/transcribe.c',
+)
+
+whisper_inc = include_directories('third_party/whisper.cpp')
+if not fs.exists('third_party/whisper.cpp/libwhisper.a')
+  error('No se encontró whisper.cpp. Ejecutá scripts/fetch-deps.sh.')
+endif
+whisper = declare_dependency(
+  include_directories: whisper_inc,
+  link_args: [meson.current_source_dir() / 'third_party' / 'whisper.cpp' / 'libwhisper.a'],
+  dependencies: [cc.find_library('stdc++'), cc.find_library('pthread'), libm],
 )
 
 executable(
   'gtclip',
-  sources: ['src/main.c', 'src/ui/window.c', 'src/ui/search_bar.c', core],
+  sources: ['src/main.c', 'src/ui/window.c', 'src/ui/search_bar.c', 'src/ui/color_scheme.c', core],
   include_directories: inc,
-  dependencies: [gtk, pixbuf, glib, sqlite, ort, libm],
+  dependencies: [gtk, pixbuf, glib, sqlite, ort, whisper, libm],
   build_rpath: ort_rpath,
   install: true,
 )
@@ -85,6 +97,14 @@ test_cosine = executable(
   dependencies: [libm],
 )
 test('cosine', test_cosine)
+
+test_color = executable(
+  'test_color_scheme',
+  sources: ['tests/test_color_scheme.c', 'src/ui/color_scheme.c'],
+  include_directories: inc,
+  dependencies: [gtk, glib],
+)
+test('color-scheme', test_color)
 
 test_db = executable(
   'test_db',
@@ -136,7 +156,7 @@ test_semantic = executable(
   'test_semantic',
   sources: ['tests/test_semantic.c', core],
   include_directories: inc,
-  dependencies: [glib, pixbuf, dependency('gio-2.0'), sqlite, ort, libm],
+  dependencies: [glib, pixbuf, dependency('gio-2.0'), sqlite, ort, whisper, libm],
   build_rpath: ort_rpath,
 )
 test('semantic', test_semantic, timeout: 900)

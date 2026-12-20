@@ -2,6 +2,7 @@
 #include "indexer/pipeline.h"
 
 #include "indexer/frame_extractor.h"
+#include "indexer/transcribe.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -227,9 +228,19 @@ gboolean index_folder(IndexRequest *request, GError **error) {
     if (!db_meta_set(request->db, "folder", request->folder, error)) {
         return FALSE;
     }
-    g_autofree char *done = g_strdup_printf("Listo: %d video%s, %d escenas. %d omitido%s.", request->videos_ok,
-                                            request->videos_ok == 1 ? "" : "s", request->frames_indexed,
-                                            request->videos_failed, request->videos_failed == 1 ? "" : "s");
-    report(request, done, 1.0);
+    TranscribeRequest transcribe = {
+        .db = request->db,
+        .models_dir = request->models_dir,
+        .cache_dir = request->cache_dir,
+        .cancellable = request->cancellable,
+        .progress = request->progress,
+        .progress_data = request->progress_data,
+    };
+    GError *transcribe_error = NULL;
+    if (!transcribe_indexed(&transcribe, &transcribe_error)) {
+        report(request, transcribe_error != NULL ? transcribe_error->message : "No se pudo transcribir el audio.", 1.0);
+        g_clear_error(&transcribe_error);
+        return TRUE;
+    }
     return TRUE;
 }

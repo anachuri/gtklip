@@ -9,6 +9,7 @@ void search_hit_free(SearchHit *hit) {
     }
     g_free(hit->video_path);
     g_free(hit->thumbnail_path);
+    g_free(hit->quote);
     g_free(hit);
 }
 
@@ -70,6 +71,53 @@ GPtrArray *search_query(MclipText *text, GtclipDb *db, const char *query, int li
     while (hits->len > (guint)limit) {
         SearchHit *extra = g_ptr_array_steal_index(hits, hits->len - 1);
         search_hit_free(extra);
+    }
+    return hits;
+}
+
+GPtrArray *search_all(MclipText *text, GtclipDb *db, const char *query, int limit, GError **error) {
+    if (limit <= 0) {
+        limit = 48;
+    }
+    int transcript_limit = limit / 2;
+    if (transcript_limit < 1) {
+        transcript_limit = 1;
+    }
+    GPtrArray *hits = g_ptr_array_new();
+    GPtrArray *said = db_search_transcripts(db, query, transcript_limit, error);
+    if (said == NULL) {
+        g_ptr_array_free(hits, TRUE);
+        return NULL;
+    }
+    for (guint i = 0; i < said->len; i++) {
+        GtclipTranscriptHit *row = said->pdata[i];
+        SearchHit *hit = g_new0(SearchHit, 1);
+        hit->video_path = g_strdup(row->video_path);
+        hit->timestamp_seconds = row->t0_seconds;
+        hit->thumbnail_path = g_strdup(row->thumbnail_path);
+        hit->quote = g_strdup(row->text);
+        hit->score = row->rank;
+        g_ptr_array_add(hits, hit);
+    }
+    g_ptr_array_free(said, TRUE);
+
+    if (text != NULL && (int)hits->len < limit) {
+        GError *visual_error = NULL;
+        GPtrArray *visual = search_query(text, db, query, limit - (int)hits->len, &visual_error);
+        if (visual == NULL) {
+            if (hits->len == 0) {
+                g_propagate_error(error, visual_error);
+                g_ptr_array_free(hits, TRUE);
+                return NULL;
+            }
+            g_clear_error(&visual_error);
+        } else {
+            for (guint i = 0; i < visual->len; i++) {
+                g_ptr_array_add(hits, visual->pdata[i]);
+                visual->pdata[i] = NULL;
+            }
+            g_ptr_array_free(visual, TRUE);
+        }
     }
     return hits;
 }

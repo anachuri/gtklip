@@ -50,8 +50,31 @@ int main(void) {
         g_ptr_array_free(rows, TRUE);
     }
 
+    check(db_transcript_pending_count(db) == 2, "pending transcripts");
+    check(db_insert_transcript(db, "/tmp/a.mp4", 1.5, 4.0, "una playa al atardecer", "/tmp/a.jpg", &error),
+          "insert transcript");
+    GPtrArray *said = db_search_transcripts(db, "playa", 10, &error);
+    check(said != NULL && said->len == 1, "fts playa");
+    if (said != NULL && said->len == 1) {
+        GtclipTranscriptHit *hit = said->pdata[0];
+        check(strstr(hit->text, "playa") != NULL, "fts text");
+        check(hit->t0_seconds == 1.5, "fts t0");
+    }
+    if (said != NULL) {
+        g_ptr_array_free(said, TRUE);
+    }
+    GPtrArray *miss = db_search_transcripts(db, "montaña", 10, &error);
+    check(miss != NULL && miss->len == 0, "fts miss");
+    if (miss != NULL) {
+        g_ptr_array_free(miss, TRUE);
+    }
+    check(db_transcript_mark(db, "/tmp/a.mp4", "ok", &error), "mark a");
+    check(db_transcript_is_done(db, "/tmp/a.mp4"), "done a");
+    check(db_transcript_pending_count(db) == 1, "pending after mark");
+
     check(db_clear(db, &error), "clear");
     check(db_frame_count(db) == 0, "count after clear");
+    check(db_transcript_pending_count(db) == 0, "pending after clear");
     db_close(db);
     g_unlink(path);
     g_rmdir(dir);

@@ -3,6 +3,7 @@
 
 #include "indexer/db.h"
 #include "indexer/pipeline.h"
+#include "indexer/transcribe.h"
 #include "inference/mclip_text.h"
 #include "inference/clip_vision.h"
 #include "paths.h"
@@ -11,11 +12,12 @@
 
 #include <string.h>
 
-typedef enum { WORK_NONE = 0, WORK_INDEX, WORK_SEARCH } WorkKind;
+typedef enum { WORK_NONE = 0, WORK_INDEX, WORK_SEARCH, WORK_TRANSCRIBE } WorkKind;
 
 typedef struct {
     GtkWidget *window;
     GtkWidget *choose;
+    GtkWidget *transcribe;
     GtkWidget *search;
     GtkWidget *status;
     GtkWidget *progress;
@@ -133,15 +135,24 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         SearchHit *hit = hits->pdata[i];
         g_autofree char *base = g_path_get_basename(hit->video_path);
         g_autofree char *ts = format_timestamp(hit->timestamp_seconds);
-        g_autofree char *caption = g_strdup_printf("%s\n%s  ·  %.3f", base, ts, hit->score);
-        g_autofree char *tip = g_strdup_printf("%s\n%s\nsimilitud %.3f", hit->video_path, ts, hit->score);
+        g_autofree char *caption = NULL;
+        g_autofree char *tip = NULL;
+        if (hit->quote != NULL) {
+            caption = g_strdup_printf("%s\n%s  ·  audio", hit->quote, ts);
+            tip = g_strdup_printf("%s\n%s\n%s", hit->video_path, ts, hit->quote);
+        } else {
+            caption = g_strdup_printf("%s\n%s  ·  %.3f", base, ts, hit->score);
+            tip = g_strdup_printf("%s\n%s\nsimilitud %.3f", hit->video_path, ts, hit->score);
+        }
 
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-        GtkWidget *picture = gtk_picture_new_for_filename(hit->thumbnail_path);
-        gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-        gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-        gtk_widget_set_size_request(picture, 176, 132);
-        gtk_box_append(GTK_BOX(box), picture);
+        if (hit->thumbnail_path != NULL) {
+            GtkWidget *picture = gtk_picture_new_for_filename(hit->thumbnail_path);
+            gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
+            gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
+            gtk_widget_set_size_request(picture, 176, 132);
+            gtk_box_append(GTK_BOX(box), picture);
+        }
 
         GtkWidget *label = gtk_label_new(caption);
         gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
@@ -171,6 +182,7 @@ static void refresh_idle_status(AppState *state) {
     gtk_widget_set_visible(state->progress, FALSE);
     gtclip_search_bar_set_enabled(state->search, count > 0);
     if (count <= 0) {
+        gtk_widget_set_sensitive(state->transcribe, FALSE);
         if (state->models_dir == NULL) {
             set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh y volvé a abrir la app.");
         } else {
@@ -179,10 +191,18 @@ static void refresh_idle_status(AppState *state) {
         return;
     }
     gtclip_search_bar_set_enabled(state->search, TRUE);
+    int pending = db_transcript_pending_count(state->db);
+    gtk_widget_set_sensitive(state->transcribe, pending > 0);
     g_autofree char *folder = db_meta_get(state->db, "folder");
-    g_autofree char *message =
-        g_strdup_printf("Índice con %d escenas%s%s. Escribí una descripción o elegí otra carpeta para reindexar.",
-                        count, folder != NULL ? " de " : "", folder != NULL ? folder : "");
+    g_autofree char *message = NULL;
+    if (pending > 0) {
+        message = g_strdup_printf(
+            "Índice con %d escenas%s%s. El audio de %d video%s todavía no está transcrito.", count,
+            folder != NULL ? " de " : "", folder != NULL ? folder : "", pending, pending == 1 ? "" : "s");
+    } else {
+        message = g_strdup_printf("Índice con %d escenas%s%s. La búsqueda mira imagen y audio.", count,
+                                  folder != NULL ? " de " : "", folder != NULL ? folder : "");
+    }
     set_status(state, message);
 }
 
@@ -244,8 +264,14 @@ static gpointer search_thread(gpointer data) {
     }
     if (ok) {
         progress_from_worker("Buscando…", 0.65, state);
-        hits = search_query(state->text, state->db, state->query, 48, &error);
+        hits = search_all(state->text, state->db, state->query, 48, &error);
         ok = hits != NULL;
+    } else {
+        hits = search_all(NULL, state->db, state->query, 48, &error);
+        ok = hits != NULL && (hits->len > 0 || error == NULL);
+        if (hits != NULL && hits->len == 0 && error == NULL) {
+            ok = FALSE;
+        }
     }
 
     g_mutex_lock(&state->mu);
@@ -262,6 +288,41 @@ static gpointer search_thread(gpointer data) {
 
 static gboolean poll_worker(gpointer data);
 
+static const char *preparing_label(WorkKind kind) {
+    if (kind == WORK_INDEX) {
+        return "Preparando indexado…";
+    }
+    if (kind == WORK_TRANSCRIBE) {
+        return "Preparando transcripción…";
+    }
+    return "Preparando búsqueda…";
+}
+
+static gpointer transcribe_thread(gpointer data) {
+    AppState *state = data;
+    TranscribeRequest request = {
+        .db = state->db,
+        .models_dir = state->models_dir,
+        .cache_dir = state->cache_dir,
+        .cancellable = state->cancel,
+        .progress = progress_from_worker,
+        .progress_data = state,
+    };
+    GError *error = NULL;
+    gboolean ok = transcribe_indexed(&request, &error);
+    g_mutex_lock(&state->mu);
+    state->worker_ok = ok;
+    g_free(state->worker_error);
+    state->worker_error = error != NULL ? g_strdup(error->message) : NULL;
+    if (!ok && state->worker_status == NULL && state->worker_error != NULL) {
+        state->worker_status = g_strdup(state->worker_error);
+    }
+    state->worker_done = TRUE;
+    g_mutex_unlock(&state->mu);
+    g_clear_error(&error);
+    return NULL;
+}
+
 static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
     g_mutex_lock(&state->mu);
     state->worker_done = FALSE;
@@ -270,7 +331,7 @@ static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
     g_free(state->worker_error);
     state->worker_error = NULL;
     g_free(state->worker_status);
-    state->worker_status = g_strdup(kind == WORK_INDEX ? "Preparando indexado…" : "Preparando búsqueda…");
+    state->worker_status = g_strdup(preparing_label(kind));
     state->kind = kind;
     g_mutex_unlock(&state->mu);
 
@@ -279,12 +340,13 @@ static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
     }
     state->cancel = g_cancellable_new();
     gtk_widget_set_sensitive(state->choose, FALSE);
-    if (kind == WORK_INDEX) {
+    gtk_widget_set_sensitive(state->transcribe, FALSE);
+    if (kind != WORK_SEARCH) {
         gtclip_search_bar_set_enabled(state->search, FALSE);
     }
     gtk_widget_set_visible(state->progress, TRUE);
     gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->progress), 0);
-    set_status(state, kind == WORK_INDEX ? "Preparando indexado…" : "Preparando búsqueda…");
+    set_status(state, preparing_label(kind));
     state->thread = g_thread_new("gtclip-worker", func, state);
     state->poll_id = g_timeout_add(100, poll_worker, state);
 }
@@ -338,6 +400,7 @@ static void finish_worker(AppState *state) {
         }
         show_hits(state, hits);
         gtk_widget_set_sensitive(state->choose, TRUE);
+        gtk_widget_set_sensitive(state->transcribe, db_transcript_pending_count(state->db) > 0);
         gtclip_search_bar_set_enabled(state->search, TRUE);
         gtk_widget_set_visible(state->progress, FALSE);
         return;
@@ -379,7 +442,7 @@ static gboolean poll_worker(gpointer data) {
 
 static void on_search(const char *query, gpointer user_data) {
     AppState *state = user_data;
-    if (state->db == NULL || state->kind == WORK_INDEX) {
+    if (state->db == NULL || state->kind == WORK_INDEX || state->kind == WORK_TRANSCRIBE) {
         return;
     }
     const char *trimmed = query;
@@ -431,6 +494,20 @@ static void on_folder_response(GtkNativeDialog *dialog, int response, gpointer u
         }
     }
     gtk_native_dialog_destroy(dialog);
+}
+
+static void on_transcribe_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    AppState *state = user_data;
+    if (state->thread != NULL || state->db == NULL) {
+        return;
+    }
+    if (db_frame_count(state->db) <= 0) {
+        set_status(state, "Primero indexá una carpeta. La transcripción no vuelve a calcular las imágenes.");
+        return;
+    }
+    clear_results(state);
+    start_worker(state, WORK_TRANSCRIBE, transcribe_thread);
 }
 
 static void on_choose_clicked(GtkButton *button, gpointer user_data) {
@@ -528,6 +605,10 @@ GtkWidget *gtclip_window_new(GtkApplication *app) {
     state->choose = gtk_button_new_with_label("Elegir carpeta");
     g_signal_connect(state->choose, "clicked", G_CALLBACK(on_choose_clicked), state);
     gtk_header_bar_pack_start(GTK_HEADER_BAR(header), state->choose);
+    state->transcribe = gtk_button_new_with_label("Transcribir audio");
+    gtk_widget_set_tooltip_text(state->transcribe, "Pasa Whisper por los videos ya indexados, sin rehacer la visión");
+    g_signal_connect(state->transcribe, "clicked", G_CALLBACK(on_transcribe_clicked), state);
+    gtk_header_bar_pack_start(GTK_HEADER_BAR(header), state->transcribe);
 
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_margin_top(root, 12);

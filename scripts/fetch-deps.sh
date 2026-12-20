@@ -70,4 +70,20 @@ open(dest, "wb").write(raw)
 PY
 fi
 
+fetch "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin" \
+  "$root/models/ggml-base.bin" 147951465
+
+whisper_dir="$root/third_party/whisper.cpp"
+if [ ! -f "$whisper_dir/libwhisper.a" ]; then
+  tmp=$(mktemp -d)
+  echo "Descargando whisper.cpp 1.6.2…"
+  curl -fL --retry 3 -o "$tmp/whisper.tar.gz" \
+    "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.6.2.tar.gz"
+  tar -xzf "$tmp/whisper.tar.gz" -C "$tmp"
+  rm -rf "$whisper_dir"
+  mv "$tmp/whisper.cpp-1.6.2" "$whisper_dir"
+  rm -rf "$tmp"
+  make -C "$whisper_dir" -j"$(nproc)" libwhisper.a
+fi
+
 echo "Listo. Compilá con: meson setup build && meson compile -C build"

@@ -2,4 +2,6 @@ build/
 third_party/onnxruntime/
 models/*.onnx
 models/*.safetensors
+models/*.bin
+third_party/whisper.cpp/
 *.sqlite

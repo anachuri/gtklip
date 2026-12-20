@@ -53,7 +53,31 @@ GtclipDb *db_init(const char *path, GError **error) {
         "CREATE TABLE IF NOT EXISTS meta ("
         "  key TEXT PRIMARY KEY,"
         "  value TEXT NOT NULL"
-        ");";
+        ");"
+        "CREATE TABLE IF NOT EXISTS transcript_segments ("
+        "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        "  video_path TEXT NOT NULL,"
+        "  t0_seconds REAL NOT NULL,"
+        "  t1_seconds REAL NOT NULL,"
+        "  text TEXT NOT NULL,"
+        "  thumbnail_path TEXT"
+        ");"
+        "CREATE TABLE IF NOT EXISTS transcript_state ("
+        "  video_path TEXT PRIMARY KEY,"
+        "  status TEXT NOT NULL"
+        ");"
+        "CREATE VIRTUAL TABLE IF NOT EXISTS transcript_fts USING fts5("
+        "  text,"
+        "  content='transcript_segments',"
+        "  content_rowid='id',"
+        "  tokenize='unicode61'"
+        ");"
+        "CREATE TRIGGER IF NOT EXISTS transcript_ai AFTER INSERT ON transcript_segments BEGIN"
+        "  INSERT INTO transcript_fts(rowid, text) VALUES (new.id, new.text);"
+        "END;"
+        "CREATE TRIGGER IF NOT EXISTS transcript_ad AFTER DELETE ON transcript_segments BEGIN"
+        "  INSERT INTO transcript_fts(transcript_fts, rowid, text) VALUES ('delete', old.id, old.text);"
+        "END;";
     if (!db_exec(db, schema, error)) {
         db_close(db);
         return NULL;
@@ -85,7 +109,12 @@ void db_close(GtclipDb *db) {
 }
 
 gboolean db_clear(GtclipDb *db, GError **error) {
-    return db_exec(db, "DELETE FROM frames;", error);
+    return db_exec(db,
+                   "DELETE FROM transcript_segments;"
+                   "INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');"
+                   "DELETE FROM transcript_state;"
+                   "DELETE FROM frames;",
+                   error);
 }
 
 gboolean db_begin(GtclipDb *db, GError **error) {
@@ -230,4 +259,198 @@ char *db_meta_get(GtclipDb *db, const char *key) {
     }
     sqlite3_finalize(stmt);
     return value;
+}
+
+void gtclip_transcript_hit_free(GtclipTranscriptHit *hit) {
+    if (hit == NULL) {
+        return;
+    }
+    g_free(hit->video_path);
+    g_free(hit->text);
+    g_free(hit->thumbnail_path);
+    g_free(hit);
+}
+
+static char *fts_match_query(const char *query) {
+    GString *out = g_string_new(NULL);
+    GString *token = g_string_new(NULL);
+    const char *p = query != NULL ? query : "";
+    while (*p != '\0') {
+        gunichar cp = g_utf8_get_char_validated(p, -1);
+        if (cp == (gunichar)-1 || cp == (gunichar)-2) {
+            p++;
+            continue;
+        }
+        const char *next = g_utf8_next_char(p);
+        if (g_unichar_isalnum(cp)) {
+            g_string_append_len(token, p, (gssize)(next - p));
+        } else if (token->len > 0) {
+            if (out->len > 0) {
+                g_string_append_c(out, ' ');
+            }
+            g_string_append_c(out, '"');
+            g_string_append_len(out, token->str, (gssize)token->len);
+            g_string_append_c(out, '"');
+            g_string_truncate(token, 0);
+        }
+        p = next;
+    }
+    if (token->len > 0) {
+        if (out->len > 0) {
+            g_string_append_c(out, ' ');
+        }
+        g_string_append_c(out, '"');
+        g_string_append_len(out, token->str, (gssize)token->len);
+        g_string_append_c(out, '"');
+    }
+    g_string_free(token, TRUE);
+    if (out->len == 0) {
+        g_string_free(out, TRUE);
+        return NULL;
+    }
+    return g_string_free(out, FALSE);
+}
+
+gboolean db_insert_transcript(GtclipDb *db, const char *video_path, double t0_seconds, double t1_seconds,
+                              const char *text, const char *thumbnail_path, GError **error) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "INSERT INTO transcript_segments (video_path, t0_seconds, t1_seconds, text, thumbnail_path) "
+                      "VALUES (?, ?, ?, ?, ?)";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return db_fail(db, rc, error);
+    }
+    sqlite3_bind_text(stmt, 1, video_path, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_double(stmt, 2, t0_seconds);
+    sqlite3_bind_double(stmt, 3, t1_seconds);
+    sqlite3_bind_text(stmt, 4, text, -1, SQLITE_TRANSIENT);
+    if (thumbnail_path != NULL) {
+        sqlite3_bind_text(stmt, 5, thumbnail_path, -1, SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(stmt, 5);
+    }
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return db_fail(db, rc, error);
+    }
+    return TRUE;
+}
+
+gboolean db_transcript_mark(GtclipDb *db, const char *video_path, const char *status, GError **error) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "INSERT INTO transcript_state (video_path, status) VALUES (?, ?) "
+                      "ON CONFLICT(video_path) DO UPDATE SET status = excluded.status";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return db_fail(db, rc, error);
+    }
+    sqlite3_bind_text(stmt, 1, video_path, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(stmt, 2, status, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return db_fail(db, rc, error);
+    }
+    return TRUE;
+}
+
+gboolean db_transcript_is_done(GtclipDb *db, const char *video_path) {
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db->db, "SELECT 1 FROM transcript_state WHERE video_path = ?", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return FALSE;
+    }
+    sqlite3_bind_text(stmt, 1, video_path, -1, SQLITE_TRANSIENT);
+    gboolean done = sqlite3_step(stmt) == SQLITE_ROW;
+    sqlite3_finalize(stmt);
+    return done;
+}
+
+GPtrArray *db_videos_pending_transcript(GtclipDb *db, GError **error) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "SELECT DISTINCT video_path FROM frames "
+                      "WHERE video_path NOT IN (SELECT video_path FROM transcript_state) "
+                      "ORDER BY video_path";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        db_fail(db, rc, error);
+        return NULL;
+    }
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const char *path = (const char *)sqlite3_column_text(stmt, 0);
+        if (path != NULL) {
+            g_ptr_array_add(paths, g_strdup(path));
+        }
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        db_fail(db, rc, error);
+        g_ptr_array_free(paths, TRUE);
+        return NULL;
+    }
+    return paths;
+}
+
+int db_transcript_pending_count(GtclipDb *db) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "SELECT COUNT(*) FROM (SELECT DISTINCT video_path FROM frames "
+                      "WHERE video_path NOT IN (SELECT video_path FROM transcript_state))";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return 0;
+    }
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        count = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+GPtrArray *db_search_transcripts(GtclipDb *db, const char *query, int limit, GError **error) {
+    GPtrArray *hits = g_ptr_array_new_with_free_func((GDestroyNotify)gtclip_transcript_hit_free);
+    g_autofree char *match = fts_match_query(query);
+    if (match == NULL) {
+        return hits;
+    }
+    if (limit <= 0) {
+        limit = 24;
+    }
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "SELECT s.video_path, s.t0_seconds, s.t1_seconds, s.text, s.thumbnail_path, "
+                      "bm25(transcript_fts) "
+                      "FROM transcript_fts JOIN transcript_segments s ON s.id = transcript_fts.rowid "
+                      "WHERE transcript_fts MATCH ? "
+                      "ORDER BY bm25(transcript_fts) "
+                      "LIMIT ?";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        db_fail(db, rc, error);
+        g_ptr_array_free(hits, TRUE);
+        return NULL;
+    }
+    sqlite3_bind_text(stmt, 1, match, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(stmt, 2, limit);
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        GtclipTranscriptHit *hit = g_new0(GtclipTranscriptHit, 1);
+        const char *path = (const char *)sqlite3_column_text(stmt, 0);
+        const char *text = (const char *)sqlite3_column_text(stmt, 3);
+        const char *thumb = (const char *)sqlite3_column_text(stmt, 4);
+        hit->video_path = g_strdup(path != NULL ? path : "");
+        hit->t0_seconds = sqlite3_column_double(stmt, 1);
+        hit->t1_seconds = sqlite3_column_double(stmt, 2);
+        hit->text = g_strdup(text != NULL ? text : "");
+        hit->thumbnail_path = thumb != NULL ? g_strdup(thumb) : NULL;
+        hit->rank = (float)(-sqlite3_column_double(stmt, 5));
+        g_ptr_array_add(hits, hit);
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        db_fail(db, rc, error);
+        g_ptr_array_free(hits, TRUE);
+        return NULL;
+    }
+    return hits;
 }

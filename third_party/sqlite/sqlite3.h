@@ -36,6 +36,8 @@ int sqlite3_bind_text(sqlite3_stmt *stmt, int index, const char *value, int n,
 int sqlite3_bind_blob(sqlite3_stmt *stmt, int index, const void *value, int n,
                       sqlite3_destructor_type destructor);
 int sqlite3_bind_double(sqlite3_stmt *stmt, int index, double value);
+int sqlite3_bind_int(sqlite3_stmt *stmt, int index, int value);
+int sqlite3_bind_null(sqlite3_stmt *stmt, int index);
 int sqlite3_step(sqlite3_stmt *stmt);
 int sqlite3_reset(sqlite3_stmt *stmt);
 int sqlite3_finalize(sqlite3_stmt *stmt);
