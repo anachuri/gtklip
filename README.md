@@ -1,6 +1,6 @@
 # gtclip
 
-App de escritorio para indexar una carpeta de videos locales y buscar escenas con una descripción en texto. Extrae un frame cada 2 segundos, lo convierte en un embedding CLIP (ViT-B/32) y, al buscar, compara esa frase contra todos los frames guardados. La frase puede estar en español u otros idiomas: el encoder de texto es multilingüe y vive en el mismo espacio de 512 dimensiones que la visión.
+App de escritorio para indexar videos y audios locales y buscar escenas con una descripción en texto. De cada video extrae un frame cada 2 segundos, lo convierte en un embedding CLIP (ViT-B/32) y, al buscar, compara esa frase contra todos los frames guardados. La frase puede estar en español u otros idiomas: el encoder de texto es multilingüe y vive en el mismo espacio de 512 dimensiones que la visión. El audio, de un video o de una grabación, se transcribe con Whisper y se busca por las palabras dichas.
 
 La interfaz es GTK 4. La inferencia corre con ONNX Runtime en C. No se entrena nada.
 
@@ -67,18 +67,19 @@ La base queda en `$XDG_DATA_HOME/gtclip/index.sqlite` (normalmente `~/.local/sha
 
 ## Uso
 
-1. **Elegir carpeta.** Se recorre la carpeta y sus subcarpetas, sin seguir enlaces simbólicos ni directorios ocultos. Entran `.mp4`, `.mkv` y `.webm`.
-2. La app reemplaza el índice anterior. Un video que `ffmpeg` no puede leer se saltea y el resto sigue.
-3. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca. Si el índice todavía no tiene audio, **Transcribir audio** corre Whisper sobre los videos ya indexados, sin volver a calcular las imágenes.
-4. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el video en ese timestamp.
+1. **Seleccionar archivos**, debajo del título. El selector acepta varios archivos: videos `.mp4`, `.mkv`, `.webm` y audios `.mp3`, `.wav`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.wma`. El botón no está en la barra de título, así los controles de la ventana quedan libres en Windows.
+2. Al cerrar el selector se elige **Solo frames**, **Solo texto** o **Frames y texto**. Los frames son la visión de los videos. El texto es la transcripción con Whisper, también de una grabación de varias horas. Un audio no tiene frames: si se pide solo frames, se avisa y no se indexa.
+3. Frames y texto se guardan por separado. Elegir los dos corre primero la visión y después el audio de esa misma lista. El resto del índice queda.
+4. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca.
+5. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el archivo en ese timestamp.
 
-Está pensado para una carpeta chica, del orden de 5 a 20 videos de unos minutos. En CPU, ViT-B/32 tarda una fracción de segundo por frame.
+Está pensado para una selección chica, del orden de 5 a 20 videos de unos minutos, o para grabaciones largas transcritas de a un archivo. En CPU, ViT-B/32 tarda una fracción de segundo por frame. Una hora de audio con el modelo `base` lleva unos minutos.
 
 ## Base de datos
 
 El archivo es `$XDG_DATA_HOME/gtclip/index.sqlite`. No hay una tabla de videos: un archivo se identifica por su ruta absoluta, repetida en cada fila. Visión y audio no comparten el corte de tiempo. Un frame cada 2 segundos no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
 
-Elegir una carpeta borra `frames`, `transcript_segments`, `transcript_state` y reconstruye `transcript_fts`. **Transcribir audio** no toca `frames`.
+**Solo frames** borra y vuelve a calcular las filas de `frames` de los videos elegidos. **Solo texto** reemplaza `transcript_segments` y `transcript_state` de esos archivos y no toca `frames`. Una grabación larga se transcribe de a 10 minutos para no cargar todo el audio en memoria.
 
 ### `frames`
 
@@ -96,7 +97,7 @@ Al buscar por imagen se leen todas las filas, se compara el coseno contra el emb
 
 ### `meta`
 
-Pares sueltos. Hoy la única clave es `folder`, la última carpeta elegida. Sirve para el texto de estado, no para la búsqueda.
+Pares sueltos. La clave `folder` guarda una carpeta si alguna vez se indexó una completa. El selector de archivos la usa solo como directorio inicial. La ventana ya no ofrece ese indexado.
 
 | Columna | Tipo | Contenido |
 | --- | --- | --- |
@@ -110,7 +111,7 @@ Un fragmento de lo que Whisper escuchó. El inicio y el fin los pone el modelo, 
 | Columna | Tipo | Contenido |
 | --- | --- | --- |
 | `id` | INTEGER PK | Autoincremental. Es el `rowid` de FTS5 |
-| `video_path` | TEXT | Ruta absoluta del video |
+| `video_path` | TEXT | Ruta absoluta del video o del audio |
 | `t0_seconds` | REAL | Inicio del fragmento |
 | `t1_seconds` | REAL | Fin del fragmento |
 | `text` | TEXT | Lo dicho, sin el espacio inicial que deja Whisper |
@@ -120,11 +121,11 @@ Cada video se escribe en una transacción. Si falla, se hace rollback y no queda
 
 ### `transcript_state`
 
-Marca de que ese video ya se intentó. Sin esta fila, **Transcribir audio** lo vuelve a tomar. La cola son los `video_path` distintos de `frames` que no están acá.
+Marca de que ese archivo ya se intentó. **Solo texto** y **Frames y texto** procesan los archivos elegidos y, si ya tenían marca, la reemplazan.
 
 | Columna | Tipo | Contenido |
 | --- | --- | --- |
-| `video_path` | TEXT PK | Ruta absoluta del video |
+| `video_path` | TEXT PK | Ruta absoluta del video o del audio |
 | `status` | TEXT | `ok` si hubo segmentos, `no-audio` si el PCM duró menos de medio segundo |
 
 Un fallo de ffmpeg o de Whisper no escribe esta fila, así que ese video se reintenta la próxima vez.
@@ -148,7 +149,7 @@ meson test -C build
 
 ## Decisiones del MVP
 
-- **GTK 4.8** no tiene `GtkFileDialog` (llegó en 4.10). La carpeta se elige con `GtkFileChooserNative`.
+- **GTK 4.8** no tiene `GtkFileDialog` (llegó en 4.10). Los archivos se eligen con `GtkFileChooserNative`. El botón está en el contenido, no en la barra de título, para no pisar minimizar, maximizar y cerrar en Windows.
 - El tema claro u oscuro sale de la preferencia del sistema (`org.freedesktop.appearance` `color-scheme`). Si el portal no está, se lee `org.gnome.desktop.interface` `color-scheme`. Sin preferencia, un tema cuyo nombre termina en `-dark` deja la ventana oscura.
 - La grilla es un `GtkFlowBox` de botones. Un click alcanza para abrir el video; `GtkGridView` pedía un modelo de lista para el mismo resultado.
 - El indexado y la búsqueda corren en un hilo. La ventana solo pinta estado y resultados.
@@ -157,7 +158,7 @@ meson test -C build
 - La consulta se manda tal cual. Este modelo se entrenó con texto plano, no con el prefijo inglés "a photo of".
 - El BPE de CLIP sigue en el repo para el test `tokenizer`. La búsqueda no lo usa.
 - Los embeddings se normalizan L2 antes de comparar. La similitud es el coseno.
-- Elegir otra carpeta borra el índice y los thumbnails y empieza de cero. No hay indexado incremental.
+- Cada selección agrega o reemplaza solo esos archivos. No hay un botón que borre el índice entero.
 - El audio lo transcribe whisper.cpp 1.6.2 con el modelo multilingüe `ggml-base.bin`. El idioma se detecta solo. La búsqueda de lo dicho es FTS5, no un embedding. Transcribir no recalcula los frames.
 
 ## Fuera de alcance

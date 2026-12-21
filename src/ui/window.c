@@ -16,8 +16,7 @@ typedef enum { WORK_NONE = 0, WORK_INDEX, WORK_SEARCH, WORK_TRANSCRIBE } WorkKin
 
 typedef struct {
     GtkWidget *window;
-    GtkWidget *choose;
-    GtkWidget *transcribe;
+    GtkWidget *select;
     GtkWidget *search;
     GtkWidget *status;
     GtkWidget *progress;
@@ -46,8 +45,12 @@ typedef struct {
     int videos_failed;
     int frames_indexed;
     GPtrArray *hits;
+    GPtrArray *picked;
+    int job;
     GCancellable *cancel;
 } AppState;
+
+enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3 };
 
 static void set_status(AppState *state, const char *text) {
     gtk_label_set_text(GTK_LABEL(state->status), text);
@@ -178,21 +181,19 @@ static void show_hits(AppState *state, GPtrArray *hits) {
 
 static void refresh_idle_status(AppState *state) {
     int count = state->db != NULL ? db_frame_count(state->db) : 0;
-    gtk_widget_set_sensitive(state->choose, TRUE);
+    gtk_widget_set_sensitive(state->select, state->db != NULL);
     gtk_widget_set_visible(state->progress, FALSE);
     gtclip_search_bar_set_enabled(state->search, count > 0);
     if (count <= 0) {
-        gtk_widget_set_sensitive(state->transcribe, FALSE);
         if (state->models_dir == NULL) {
             set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh y volvé a abrir la app.");
         } else {
-            set_status(state, "Elegí una carpeta con videos (.mp4, .mkv, .webm) para indexarla.");
+            set_status(state, "Seleccioná videos o audios. Después elegí frames, texto o ambos.");
         }
         return;
     }
     gtclip_search_bar_set_enabled(state->search, TRUE);
     int pending = db_transcript_pending_count(state->db);
-    gtk_widget_set_sensitive(state->transcribe, pending > 0);
     g_autofree char *folder = db_meta_get(state->db, "folder");
     g_autofree char *message = NULL;
     if (pending > 0) {
@@ -215,26 +216,101 @@ static void progress_from_worker(const char *status, double fraction, gpointer u
     g_mutex_unlock(&state->mu);
 }
 
-static gpointer index_thread(gpointer data) {
-    AppState *state = data;
-    IndexRequest request = {
-        .db = state->db,
-        .vision = &state->vision,
-        .models_dir = state->models_dir,
-        .folder = state->folder,
-        .cache_dir = state->cache_dir,
-        .cancellable = state->cancel,
-        .progress = progress_from_worker,
-        .progress_data = state,
-    };
-    GError *error = NULL;
-    gboolean ok = index_folder(&request, &error);
+static gboolean suffix_is(const char *path, const char *ext) {
+    g_autofree char *base = g_path_get_basename(path);
+    gsize name_len = strlen(base);
+    gsize ext_len = strlen(ext);
+    if (name_len < ext_len) {
+        return FALSE;
+    }
+    return g_ascii_strcasecmp(base + name_len - ext_len, ext) == 0;
+}
 
+static gboolean is_video_path(const char *path) {
+    return suffix_is(path, ".mp4") || suffix_is(path, ".mkv") || suffix_is(path, ".webm");
+}
+
+static gboolean is_audio_path(const char *path) {
+    return suffix_is(path, ".mp3") || suffix_is(path, ".wav") || suffix_is(path, ".flac") || suffix_is(path, ".ogg") ||
+           suffix_is(path, ".opus") || suffix_is(path, ".m4a") || suffix_is(path, ".aac") || suffix_is(path, ".wma");
+}
+
+static GPtrArray *paths_matching(GPtrArray *paths, gboolean (*pred)(const char *)) {
+    GPtrArray *out = g_ptr_array_new();
+    for (guint i = 0; i < paths->len; i++) {
+        const char *path = paths->pdata[i];
+        if (pred(path)) {
+            g_ptr_array_add(out, (gpointer)path);
+        }
+    }
+    return out;
+}
+
+static gpointer process_selected_thread(gpointer data) {
+    AppState *state = data;
+    GPtrArray *picked = state->picked;
+    state->picked = NULL;
+    int job = state->job;
+    GPtrArray *videos = paths_matching(picked, is_video_path);
+    GError *error = NULL;
+    gboolean ok = TRUE;
+    gboolean indexed = FALSE;
+
+    if (job == JOB_FRAMES || job == JOB_BOTH) {
+        if (videos->len == 0) {
+            if (job == JOB_FRAMES) {
+                ok = FALSE;
+                g_set_error(&error, GTCLIP_ERROR, 1, "Esos archivos son de audio y no tienen frames. Elegí Solo texto.");
+            }
+        } else {
+            IndexRequest request = {
+                .db = state->db,
+                .vision = &state->vision,
+                .models_dir = state->models_dir,
+                .cache_dir = state->cache_dir,
+                .cancellable = state->cancel,
+                .progress = progress_from_worker,
+                .progress_data = state,
+            };
+            indexed = index_videos(&request, videos, &error);
+            g_mutex_lock(&state->mu);
+            state->videos_ok = request.videos_ok;
+            state->videos_failed = request.videos_failed;
+            state->frames_indexed = request.frames_indexed;
+            g_mutex_unlock(&state->mu);
+            if (!indexed && job == JOB_FRAMES) {
+                ok = FALSE;
+            } else if (!indexed) {
+                g_clear_error(&error);
+            }
+        }
+    }
+
+    if (ok && (job == JOB_TEXT || job == JOB_BOTH)) {
+        TranscribeRequest request = {
+            .db = state->db,
+            .models_dir = state->models_dir,
+            .cache_dir = state->cache_dir,
+            .cancellable = state->cancel,
+            .progress = progress_from_worker,
+            .progress_data = state,
+        };
+        if (!transcribe_videos(&request, picked, &error)) {
+            if (indexed) {
+                GError *wrapped = NULL;
+                g_set_error(&wrapped, GTCLIP_ERROR, 1, "Los frames quedaron guardados. La transcripción falló: %s",
+                            error != NULL ? error->message : "error desconocido");
+                g_clear_error(&error);
+                error = wrapped;
+            }
+            ok = FALSE;
+        }
+    }
+
+    g_ptr_array_free(videos, FALSE);
+    g_ptr_array_free(picked, TRUE);
     g_mutex_lock(&state->mu);
     state->worker_ok = ok;
-    state->videos_ok = request.videos_ok;
-    state->videos_failed = request.videos_failed;
-    state->frames_indexed = request.frames_indexed;
     g_free(state->worker_error);
     state->worker_error = error != NULL ? g_strdup(error->message) : NULL;
     if (!ok && state->worker_status == NULL && state->worker_error != NULL) {
@@ -298,31 +374,6 @@ static const char *preparing_label(WorkKind kind) {
     return "Preparando búsqueda…";
 }
 
-static gpointer transcribe_thread(gpointer data) {
-    AppState *state = data;
-    TranscribeRequest request = {
-        .db = state->db,
-        .models_dir = state->models_dir,
-        .cache_dir = state->cache_dir,
-        .cancellable = state->cancel,
-        .progress = progress_from_worker,
-        .progress_data = state,
-    };
-    GError *error = NULL;
-    gboolean ok = transcribe_indexed(&request, &error);
-    g_mutex_lock(&state->mu);
-    state->worker_ok = ok;
-    g_free(state->worker_error);
-    state->worker_error = error != NULL ? g_strdup(error->message) : NULL;
-    if (!ok && state->worker_status == NULL && state->worker_error != NULL) {
-        state->worker_status = g_strdup(state->worker_error);
-    }
-    state->worker_done = TRUE;
-    g_mutex_unlock(&state->mu);
-    g_clear_error(&error);
-    return NULL;
-}
-
 static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
     g_mutex_lock(&state->mu);
     state->worker_done = FALSE;
@@ -339,8 +390,7 @@ static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
         g_object_unref(state->cancel);
     }
     state->cancel = g_cancellable_new();
-    gtk_widget_set_sensitive(state->choose, FALSE);
-    gtk_widget_set_sensitive(state->transcribe, FALSE);
+    gtk_widget_set_sensitive(state->select, FALSE);
     if (kind != WORK_SEARCH) {
         gtclip_search_bar_set_enabled(state->search, FALSE);
     }
@@ -399,8 +449,7 @@ static void finish_worker(AppState *state) {
             return;
         }
         show_hits(state, hits);
-        gtk_widget_set_sensitive(state->choose, TRUE);
-        gtk_widget_set_sensitive(state->transcribe, db_transcript_pending_count(state->db) > 0);
+        gtk_widget_set_sensitive(state->select, state->db != NULL);
         gtclip_search_bar_set_enabled(state->search, TRUE);
         gtk_widget_set_visible(state->progress, FALSE);
         return;
@@ -479,57 +528,105 @@ static void on_search(const char *query, gpointer user_data) {
     start_worker(state, WORK_SEARCH, search_thread);
 }
 
-static void on_folder_response(GtkNativeDialog *dialog, int response, gpointer user_data) {
+static void on_job_response(GtkDialog *dialog, int response, gpointer user_data) {
+    AppState *state = user_data;
+    if ((response == JOB_FRAMES || response == JOB_TEXT || response == JOB_BOTH) && state->thread == NULL &&
+        state->picked != NULL) {
+        state->job = response;
+        clear_results(state);
+        start_worker(state, response == JOB_TEXT ? WORK_TRANSCRIBE : WORK_INDEX, process_selected_thread);
+    } else if (state->thread == NULL && state->picked != NULL) {
+        g_ptr_array_free(state->picked, TRUE);
+        state->picked = NULL;
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
+static void on_videos_response(GtkNativeDialog *dialog, int response, gpointer user_data) {
     AppState *state = user_data;
     if (response == GTK_RESPONSE_ACCEPT && state->thread == NULL && state->db != NULL) {
-        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
-        if (file != NULL) {
-            g_free(state->folder);
-            state->folder = g_file_get_path(file);
+        GListModel *files = gtk_file_chooser_get_files(GTK_FILE_CHOOSER(dialog));
+        GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+        GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+        guint n = g_list_model_get_n_items(files);
+        for (guint i = 0; i < n; i++) {
+            GFile *file = g_list_model_get_item(files, i);
+            char *path = g_file_get_path(file);
             g_object_unref(file);
-            if (state->folder != NULL) {
-                clear_results(state);
-                start_worker(state, WORK_INDEX, index_thread);
+            if (path == NULL || (!is_video_path(path) && !is_audio_path(path)) || g_hash_table_contains(seen, path)) {
+                g_free(path);
+                continue;
             }
+            g_hash_table_add(seen, path);
+            g_ptr_array_add(paths, path);
+        }
+        g_hash_table_destroy(seen);
+        g_object_unref(files);
+        if (paths->len == 0) {
+            set_status(state, "No elegiste videos (.mp4, .mkv, .webm) ni audios (.mp3, .wav, .flac, .ogg, .m4a).");
+            g_ptr_array_free(paths, TRUE);
+        } else {
+            if (state->picked != NULL) {
+                g_ptr_array_free(state->picked, TRUE);
+            }
+            state->picked = paths;
+            GtkWidget *choice = gtk_dialog_new_with_buttons(
+                "Qué generar", GTK_WINDOW(state->window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+                "Solo frames", JOB_FRAMES, "Solo texto", JOB_TEXT, "Frames y texto", JOB_BOTH, "Cancelar",
+                GTK_RESPONSE_CANCEL, NULL);
+            GtkWidget *label = gtk_label_new(
+                "Los audios solo se transcriben. Los videos pueden generar frames, texto o ambos.");
+            gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+            gtk_widget_set_margin_top(label, 12);
+            gtk_widget_set_margin_bottom(label, 12);
+            gtk_widget_set_margin_start(label, 12);
+            gtk_widget_set_margin_end(label, 12);
+            gtk_box_append(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(choice))), label);
+            g_signal_connect(choice, "response", G_CALLBACK(on_job_response), state);
+            gtk_widget_show(choice);
         }
     }
     gtk_native_dialog_destroy(dialog);
 }
 
-static void on_transcribe_clicked(GtkButton *button, gpointer user_data) {
+static void add_pattern_pair(GtkFileFilter *filter, const char *ext) {
+    g_autofree char *lower = g_strdup_printf("*.%s", ext);
+    g_autofree char *upper = g_ascii_strup(lower, -1);
+    gtk_file_filter_add_pattern(filter, lower);
+    gtk_file_filter_add_pattern(filter, upper);
+}
+
+static void open_file_picker(AppState *state) {
+    GtkFileChooserNative *native = gtk_file_chooser_native_new(
+        "Seleccionar videos o audios", GTK_WINDOW(state->window), GTK_FILE_CHOOSER_ACTION_OPEN, "_Elegir",
+        "_Cancelar");
+    gtk_file_chooser_set_select_multiple(GTK_FILE_CHOOSER(native), TRUE);
+    GtkFileFilter *filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "Videos y audios");
+    const char *exts[] = {"mp4", "mkv", "webm", "mp3", "wav", "flac", "ogg", "opus", "m4a", "aac", "wma"};
+    for (guint i = 0; i < G_N_ELEMENTS(exts); i++) {
+        add_pattern_pair(filter, exts[i]);
+    }
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(native), filter);
+    gtk_file_chooser_set_filter(GTK_FILE_CHOOSER(native), filter);
+    g_autofree char *folder = state->db != NULL ? db_meta_get(state->db, "folder") : NULL;
+    if (folder != NULL) {
+        GFile *dir = g_file_new_for_path(folder);
+        gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(native), dir, NULL);
+        g_object_unref(dir);
+    }
+    gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(native), TRUE);
+    g_signal_connect(native, "response", G_CALLBACK(on_videos_response), state);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(native));
+}
+
+static void on_select_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
     AppState *state = user_data;
     if (state->thread != NULL || state->db == NULL) {
         return;
     }
-    if (db_frame_count(state->db) <= 0) {
-        set_status(state, "Primero indexá una carpeta. La transcripción no vuelve a calcular las imágenes.");
-        return;
-    }
-    clear_results(state);
-    start_worker(state, WORK_TRANSCRIBE, transcribe_thread);
-}
-
-static void on_choose_clicked(GtkButton *button, gpointer user_data) {
-    (void)button;
-    AppState *state = user_data;
-    if (state->thread != NULL) {
-        return;
-    }
-    if (state->db == NULL) {
-        set_status(state, "La base de datos no está disponible.");
-        return;
-    }
-    if (state->models_dir == NULL) {
-        set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh antes de indexar.");
-        return;
-    }
-    GtkFileChooserNative *native = gtk_file_chooser_native_new(
-        "Elegir carpeta de videos", GTK_WINDOW(state->window), GTK_FILE_CHOOSER_ACTION_SELECT_FOLDER, "_Abrir",
-        "_Cancelar");
-    gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(native), TRUE);
-    g_signal_connect(native, "response", G_CALLBACK(on_folder_response), state);
-    gtk_native_dialog_show(GTK_NATIVE_DIALOG(native));
+    open_file_picker(state);
 }
 
 static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
@@ -561,6 +658,9 @@ static void state_free(gpointer data) {
     g_free(state->next_query);
     g_free(state->worker_status);
     g_free(state->worker_error);
+    if (state->picked != NULL) {
+        g_ptr_array_free(state->picked, TRUE);
+    }
     if (state->hits != NULL) {
         for (guint i = 0; i < state->hits->len; i++) {
             search_hit_free(state->hits->pdata[i]);
@@ -602,19 +702,18 @@ GtkWidget *gtclip_window_new(GtkApplication *app) {
     gtk_header_bar_set_title_widget(GTK_HEADER_BAR(header), titles);
     gtk_window_set_titlebar(GTK_WINDOW(window), header);
 
-    state->choose = gtk_button_new_with_label("Elegir carpeta");
-    g_signal_connect(state->choose, "clicked", G_CALLBACK(on_choose_clicked), state);
-    gtk_header_bar_pack_start(GTK_HEADER_BAR(header), state->choose);
-    state->transcribe = gtk_button_new_with_label("Transcribir audio");
-    gtk_widget_set_tooltip_text(state->transcribe, "Pasa Whisper por los videos ya indexados, sin rehacer la visión");
-    g_signal_connect(state->transcribe, "clicked", G_CALLBACK(on_transcribe_clicked), state);
-    gtk_header_bar_pack_start(GTK_HEADER_BAR(header), state->transcribe);
-
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
     gtk_widget_set_margin_top(root, 12);
     gtk_widget_set_margin_bottom(root, 12);
     gtk_widget_set_margin_start(root, 12);
     gtk_widget_set_margin_end(root, 12);
+
+    state->select = gtk_button_new_with_label("Seleccionar archivos");
+    gtk_widget_set_halign(state->select, GTK_ALIGN_START);
+    gtk_widget_set_tooltip_text(state->select,
+                                "Elegí videos o audios. Después decidís si generar frames, texto o ambos");
+    g_signal_connect(state->select, "clicked", G_CALLBACK(on_select_clicked), state);
+    gtk_box_append(GTK_BOX(root), state->select);
 
     state->search = gtclip_search_bar_new(on_search, state);
     gtk_box_append(GTK_BOX(root), state->search);

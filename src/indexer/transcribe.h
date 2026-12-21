@@ -19,3 +19,5 @@ typedef struct {
 
 /* Transcribes indexed videos that do not have a transcript yet. Does not touch frame embeddings. */
 gboolean transcribe_indexed(TranscribeRequest *request, GError **error);
+/* Transcribes exactly these videos and replaces any previous transcript. Does not touch frames. */
+gboolean transcribe_videos(TranscribeRequest *request, GPtrArray *videos, GError **error);

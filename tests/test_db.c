@@ -72,6 +72,22 @@ int main(void) {
     check(db_transcript_is_done(db, "/tmp/a.mp4"), "done a");
     check(db_transcript_pending_count(db) == 1, "pending after mark");
 
+    check(db_delete_video_frames(db, "/tmp/a.mp4", &error), "delete frames a");
+    check(db_frame_count(db) == 1, "b frames remain");
+    GPtrArray *still = db_search_transcripts(db, "playa", 10, &error);
+    check(still != NULL && still->len == 1, "transcript survives vision delete");
+    if (still != NULL) {
+        g_ptr_array_free(still, TRUE);
+    }
+    check(db_delete_video_transcript(db, "/tmp/a.mp4", &error), "delete transcript a");
+    check(!db_transcript_is_done(db, "/tmp/a.mp4"), "state cleared");
+    GPtrArray *gone = db_search_transcripts(db, "playa", 10, &error);
+    check(gone != NULL && gone->len == 0, "fts cleared");
+    if (gone != NULL) {
+        g_ptr_array_free(gone, TRUE);
+    }
+    check(db_frame_count(db) == 1, "b still indexed");
+
     check(db_clear(db, &error), "clear");
     check(db_frame_count(db) == 0, "count after clear");
     check(db_transcript_pending_count(db) == 0, "pending after clear");

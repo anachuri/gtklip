@@ -154,6 +154,32 @@ gboolean db_insert_embedding(GtclipDb *db, const char *video_path, double timest
     return TRUE;
 }
 
+static gboolean db_exec_path(GtclipDb *db, const char *sql, const char *video_path, GError **error) {
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return db_fail(db, rc, error);
+    }
+    sqlite3_bind_text(stmt, 1, video_path, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return db_fail(db, rc, error);
+    }
+    return TRUE;
+}
+
+gboolean db_delete_video_frames(GtclipDb *db, const char *video_path, GError **error) {
+    return db_exec_path(db, "DELETE FROM frames WHERE video_path = ?", video_path, error);
+}
+
+gboolean db_delete_video_transcript(GtclipDb *db, const char *video_path, GError **error) {
+    if (!db_exec_path(db, "DELETE FROM transcript_segments WHERE video_path = ?", video_path, error)) {
+        return FALSE;
+    }
+    return db_exec_path(db, "DELETE FROM transcript_state WHERE video_path = ?", video_path, error);
+}
+
 void gtclip_embedding_free(GtclipEmbedding *row) {
     if (row == NULL) {
         return;

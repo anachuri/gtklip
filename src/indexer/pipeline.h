@@ -23,3 +23,5 @@ typedef struct {
 } IndexRequest;
 
 gboolean index_folder(IndexRequest *request, GError **error);
+/* Adds or replaces vision rows for these paths. Leaves every other video and all transcripts in place. */
+gboolean index_videos(IndexRequest *request, GPtrArray *videos, GError **error);

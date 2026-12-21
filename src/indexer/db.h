@@ -23,6 +23,10 @@ gboolean db_rollback(GtclipDb *db, GError **error);
 gboolean db_insert_embedding(GtclipDb *db, const char *video_path, double timestamp_seconds,
                              const float *embedding, int embedding_dim, const char *thumbnail_path,
                              GError **error);
+/* Drops every vision row of one video. Other videos stay. */
+gboolean db_delete_video_frames(GtclipDb *db, const char *video_path, GError **error);
+/* Drops transcript segments, the FTS rows and transcript_state for one video. */
+gboolean db_delete_video_transcript(GtclipDb *db, const char *video_path, GError **error);
 
 /* Caller owns the array and each GtclipEmbedding (free with gtclip_embedding_free). */
 GPtrArray *db_get_all_embeddings(GtclipDb *db, GError **error);
