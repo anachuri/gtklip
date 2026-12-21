@@ -60,6 +60,7 @@ core = files(
   'src/common.c',
   'src/paths.c',
   'src/indexer/db.c',
+  'src/indexer/missing.c',
   'src/indexer/media_info.c',
   'src/indexer/frame_extractor.c',
   'src/indexer/pipeline.c',
@@ -109,7 +110,7 @@ test('color-scheme', test_color)
 
 test_db = executable(
   'test_db',
-  sources: ['tests/test_db.c', 'src/common.c', 'src/indexer/db.c'],
+  sources: ['tests/test_db.c', 'src/common.c', 'src/paths.c', 'src/indexer/db.c', 'src/indexer/missing.c'],
   include_directories: inc,
   dependencies: [glib, sqlite, libm],
 )

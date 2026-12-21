@@ -3,6 +3,7 @@
 
 #include "indexer/media_info.h"
 #include "inference/whisper_rt.h"
+#include "paths.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -18,17 +19,14 @@ static gboolean cancelled(TranscribeRequest *request) {
 }
 
 static char *pcm_path_for(const char *cache_dir, const char *video_path) {
-    g_autofree char *base = g_path_get_basename(video_path);
-    g_autofree char *name = g_strdup_printf("%08x_%s.f32", g_str_hash(video_path), base);
-    g_autofree char *dir = g_build_filename(cache_dir, "audio", NULL);
+    char *path = gtklip_pcm_cache_path(cache_dir, video_path);
+    g_autofree char *dir = g_path_get_dirname(path);
     g_mkdir_with_parents(dir, 0700);
-    return g_build_filename(dir, name, NULL);
+    return path;
 }
 
 static char *thumb_dir_for(const char *cache_dir, const char *video_path) {
-    g_autofree char *base = g_path_get_basename(video_path);
-    g_autofree char *name = g_strdup_printf("%08x_%s", g_str_hash(video_path), base);
-    return g_build_filename(cache_dir, "transcripts", name, NULL);
+    return gtklip_transcript_cache_dir(cache_dir, video_path);
 }
 
 /* Ten minutes of 16 kHz audio, with five seconds repeated so a word is not cut in half. */

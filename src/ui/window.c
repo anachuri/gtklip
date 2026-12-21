@@ -2,6 +2,7 @@
 #include "ui/window.h"
 
 #include "indexer/db.h"
+#include "indexer/missing.h"
 #include "indexer/pipeline.h"
 #include "indexer/transcribe.h"
 #include "inference/mclip_text.h"
@@ -332,7 +333,10 @@ static gpointer search_thread(gpointer data) {
     GPtrArray *hits = NULL;
     gboolean ok = TRUE;
 
-    if (state->text == NULL) {
+    gboolean indexed = index_drop_missing(state->db, state->cache_dir, &error);
+    if (!indexed) {
+        ok = FALSE;
+    } else if (state->text == NULL) {
         progress_from_worker("Cargando modelo de texto…", 0.2, state);
         g_autofree char *model = g_build_filename(state->models_dir, "mclip-text.onnx", NULL);
         g_autofree char *vocab = g_build_filename(state->models_dir, "mclip-vocab.txt", NULL);
@@ -342,7 +346,9 @@ static gpointer search_thread(gpointer data) {
             ok = FALSE;
         }
     }
-    if (ok) {
+    if (!indexed) {
+        hits = NULL;
+    } else if (ok) {
         progress_from_worker("Buscando…", 0.65, state);
         hits = search_all(state->text, state->db, state->query, 48, &error);
         ok = hits != NULL;

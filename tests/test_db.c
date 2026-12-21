@@ -1,4 +1,6 @@
 #include "indexer/db.h"
+#include "indexer/missing.h"
+#include "paths.h"
 
 #include <glib/gstdio.h>
 #include <stdio.h>
@@ -93,6 +95,44 @@ int main(void) {
     check(db_video_id(db, "/tmp/a.mp4", &id, &error) && id.present, "video id");
     check(id.size_bytes == 1000 && id.mtime_seconds == 50, "video identity");
     check(db_frame_count_for(db, "/tmp/b.mp4") == 1, "frames for b");
+
+    g_autofree char *live = g_build_filename(dir, "live.mp4", NULL);
+    g_autofree char *dead = g_build_filename(dir, "dead.mp4", NULL);
+    g_autofree char *cache = g_build_filename(dir, "cache", NULL);
+    check(g_file_set_contents(live, "x", 1, NULL), "live file");
+    g_autofree char *dead_frames = gtklip_frame_cache_dir(cache, dead);
+    g_autofree char *live_frames = gtklip_frame_cache_dir(cache, live);
+    check(g_mkdir_with_parents(dead_frames, 0700) == 0, "dead cache dir");
+    check(g_mkdir_with_parents(live_frames, 0700) == 0, "live cache dir");
+    g_autofree char *dead_jpeg = g_build_filename(dead_frames, "000001.jpg", NULL);
+    g_autofree char *live_jpeg = g_build_filename(live_frames, "000001.jpg", NULL);
+    check(g_file_set_contents(dead_jpeg, "j", 1, NULL), "dead jpeg");
+    check(g_file_set_contents(live_jpeg, "j", 1, NULL), "live jpeg");
+    check(db_insert_embedding(db, live, 1.0, a, 4, live_jpeg, &error), "insert live");
+    check(db_insert_embedding(db, dead, 2.0, b, 4, dead_jpeg, &error), "insert dead");
+    check(db_insert_transcript(db, dead, 0.0, 1.0, "frase huerfana del archivo", NULL, &error), "dead transcript");
+    check(db_transcript_mark(db, dead, "ok", &error), "dead state");
+    check(db_video_remember(db, dead, 1.0, 0, 0, NULL, NULL, 1, 1, &error), "dead video");
+    GPtrArray *found = db_search_transcripts(db, "huerfana", 10, &error);
+    check(found != NULL && found->len == 1, "dead transcript searchable");
+    if (found != NULL) {
+        g_ptr_array_free(found, TRUE);
+    }
+    check(index_drop_missing(db, cache, &error), "drop missing");
+    check(db_frame_count_for(db, live) == 1, "live frame remains");
+    check(db_frame_count_for(db, dead) == 0, "dead frames gone");
+    check(!db_transcript_is_done(db, dead), "dead state gone");
+    GtklipVideoId dead_id = {0};
+    check(db_video_id(db, dead, &dead_id, &error) && !dead_id.present, "dead video row gone");
+    GPtrArray *orphan = db_search_transcripts(db, "huerfana", 10, &error);
+    check(orphan != NULL && orphan->len == 0, "dead transcript gone");
+    if (orphan != NULL) {
+        g_ptr_array_free(orphan, TRUE);
+    }
+    check(!g_file_test(dead_frames, G_FILE_TEST_EXISTS), "dead cache gone");
+    check(g_file_test(live_jpeg, G_FILE_TEST_IS_REGULAR), "live cache stays");
+    check(index_drop_missing(db, cache, &error), "drop again");
+    check(db_frame_count_for(db, live) == 1, "second drop keeps live");
 
     check(db_clear(db, &error), "clear");
     check(db_video_id(db, "/tmp/a.mp4", &id, &error) && !id.present, "video cleared");

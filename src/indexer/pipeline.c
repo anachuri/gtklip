@@ -4,6 +4,7 @@
 #include "indexer/frame_extractor.h"
 #include "indexer/media_info.h"
 #include "indexer/transcribe.h"
+#include "paths.h"
 
 #include <glib/gstdio.h>
 #include <string.h>
@@ -81,14 +82,7 @@ static int cmp_path(gconstpointer a, gconstpointer b) {
 }
 
 static char *frame_dir_for(const char *cache_dir, const char *video_path) {
-    g_autofree char *base = g_path_get_basename(video_path);
-    for (char *p = base; *p != '\0'; p++) {
-        if (*p == '/' || *p == '\\') {
-            *p = '_';
-        }
-    }
-    g_autofree char *name = g_strdup_printf("%08x_%s", g_str_hash(video_path), base);
-    return g_build_filename(cache_dir, "frames", name, NULL);
+    return gtklip_frame_cache_dir(cache_dir, video_path);
 }
 
 static gboolean load_vision(IndexRequest *request, GError **error) {

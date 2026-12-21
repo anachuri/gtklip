@@ -191,6 +191,40 @@ gboolean db_delete_video_transcript(GtklipDb *db, const char *video_path, GError
     return db_exec_path(db, "DELETE FROM transcript_state WHERE video_path = ?", video_path, error);
 }
 
+gboolean db_delete_video(GtklipDb *db, const char *video_path, GError **error) {
+    if (!db_delete_video_frames(db, video_path, error) || !db_delete_video_transcript(db, video_path, error)) {
+        return FALSE;
+    }
+    return db_exec_path(db, "DELETE FROM videos WHERE video_path = ?", video_path, error);
+}
+
+GPtrArray *db_indexed_paths(GtklipDb *db, GError **error) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "SELECT video_path FROM frames "
+                      "UNION SELECT video_path FROM transcript_segments "
+                      "UNION SELECT video_path FROM transcript_state "
+                      "UNION SELECT video_path FROM videos";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        db_fail(db, rc, error);
+        return NULL;
+    }
+    GPtrArray *paths = g_ptr_array_new_with_free_func(g_free);
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        const char *path = (const char *)sqlite3_column_text(stmt, 0);
+        if (path != NULL && path[0] != '\0') {
+            g_ptr_array_add(paths, g_strdup(path));
+        }
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        db_fail(db, rc, error);
+        g_ptr_array_free(paths, TRUE);
+        return NULL;
+    }
+    return paths;
+}
+
 void gtklip_embedding_free(GtklipEmbedding *row) {
     if (row == NULL) {
         return;

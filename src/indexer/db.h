@@ -27,6 +27,10 @@ gboolean db_insert_embedding(GtklipDb *db, const char *video_path, double timest
 gboolean db_delete_video_frames(GtklipDb *db, const char *video_path, GError **error);
 /* Drops transcript segments, the FTS rows and transcript_state for one video. */
 gboolean db_delete_video_transcript(GtklipDb *db, const char *video_path, GError **error);
+/* Drops frames, transcript and the videos row of one path. */
+gboolean db_delete_video(GtklipDb *db, const char *video_path, GError **error);
+/* Distinct paths stored in frames, transcripts or videos. Caller frees the strings and the array. */
+GPtrArray *db_indexed_paths(GtklipDb *db, GError **error);
 
 /* Caller owns the array and each GtklipEmbedding (free with gtklip_embedding_free). */
 GPtrArray *db_get_all_embeddings(GtklipDb *db, GError **error);

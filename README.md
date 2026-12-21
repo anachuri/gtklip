@@ -71,13 +71,13 @@ La base queda en `$XDG_DATA_HOME/gtklip/index.sqlite` (normalmente `~/.local/sha
 2. Al cerrar el selector se elige **Solo frames**, **Solo texto** o **Frames y texto**. El diálogo dice cuándo conviene cada una: frames para buscar por la imagen, texto para palabras dichas (incluso una grabación de horas) y las dos cuando importan la escena y lo que se escucha. Un audio no tiene frames: si se pide solo frames, se avisa y no se indexa. Mientras ffmpeg extrae los JPEG o convierte el audio, y durante el primer tramo de Whisper, la barra pulsa: esos pasos no tienen un porcentaje. Al calcular cada embedding, o al terminar un tramo de 10 minutos, pasa a un avance concreto.
 3. Frames y texto se guardan por separado. Elegir los dos corre primero la visión y después el audio de esa misma lista. El resto del índice queda. Si el archivo ya está guardado y no cambió su tamaño ni su fecha, no se vuelve a calcular. Si cambió, se rehace solo ese archivo.
 4. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca.
-5. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el archivo en ese timestamp.
+5. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el archivo en ese timestamp. Antes de armar esa lista, cada ruta del índice se mira en disco. Si el archivo ya no está, se borran sus frames, su transcripción, su fila de `videos` y los JPEG de la caché. Un archivo que sigue ahí no se toca, y la lista sigue teniendo como máximo 48 resultados.
 
 Está pensado para una selección chica, del orden de 5 a 20 videos de unos minutos, o para grabaciones largas transcritas de a un archivo. En CPU, ViT-B/32 tarda una fracción de segundo por frame. Una hora de audio con el modelo `base` lleva unos minutos.
 
 ## Base de datos
 
-El archivo es `$XDG_DATA_HOME/gtklip/index.sqlite`. No hay una tabla de videos: un archivo se identifica por su ruta absoluta, repetida en cada fila. Visión y audio no comparten el corte de tiempo. Un frame cada 2 segundos no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
+El archivo es `$XDG_DATA_HOME/gtklip/index.sqlite`. Un archivo se identifica por su ruta absoluta. La tabla `videos` guarda la identidad de esa ruta; frames y transcripción repiten la misma ruta en cada fila. Visión y audio no comparten el corte de tiempo. Un frame no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
 
 **Solo frames** borra y vuelve a calcular las filas de `frames` de los videos elegidos, salvo que `videos` diga que ese archivo no cambió. **Solo texto** hace lo mismo con la transcripción. Una grabación larga se transcribe de a 10 minutos para no cargar todo el audio en memoria.
 
