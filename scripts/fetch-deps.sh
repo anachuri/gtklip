@@ -1,5 +1,5 @@
 #!/bin/sh
-# Downloads ONNX Runtime and the CLIP ViT-B/32 ONNX weights used by gtclip.
+# Downloads ONNX Runtime and the CLIP ViT-B/32 ONNX weights used by gtklip.
 # URLs checked against the upstream release pages on 2026-12-19.
 set -eu
 

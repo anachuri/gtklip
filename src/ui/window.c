@@ -1,4 +1,4 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "ui/window.h"
 
 #include "indexer/db.h"
@@ -22,7 +22,7 @@ typedef struct {
     GtkWidget *progress;
     GtkWidget *flow;
 
-    GtclipDb *db;
+    GtklipDb *db;
     ClipVision *vision;
     MclipText *text;
     char *models_dir;
@@ -40,6 +40,7 @@ typedef struct {
     gboolean worker_ok;
     char *worker_status;
     double worker_fraction;
+    gboolean worker_pulse;
     char *worker_error;
     int videos_ok;
     int videos_failed;
@@ -183,7 +184,7 @@ static void refresh_idle_status(AppState *state) {
     int count = state->db != NULL ? db_frame_count(state->db) : 0;
     gtk_widget_set_sensitive(state->select, state->db != NULL);
     gtk_widget_set_visible(state->progress, FALSE);
-    gtclip_search_bar_set_enabled(state->search, count > 0);
+    gtklip_search_bar_set_enabled(state->search, count > 0);
     if (count <= 0) {
         if (state->models_dir == NULL) {
             set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh y volvé a abrir la app.");
@@ -192,7 +193,7 @@ static void refresh_idle_status(AppState *state) {
         }
         return;
     }
-    gtclip_search_bar_set_enabled(state->search, TRUE);
+    gtklip_search_bar_set_enabled(state->search, TRUE);
     int pending = db_transcript_pending_count(state->db);
     g_autofree char *folder = db_meta_get(state->db, "folder");
     g_autofree char *message = NULL;
@@ -212,7 +213,10 @@ static void progress_from_worker(const char *status, double fraction, gpointer u
     g_mutex_lock(&state->mu);
     g_free(state->worker_status);
     state->worker_status = g_strdup(status);
-    state->worker_fraction = fraction;
+    state->worker_pulse = fraction < 0.0;
+    if (!state->worker_pulse) {
+        state->worker_fraction = fraction;
+    }
     g_mutex_unlock(&state->mu);
 }
 
@@ -260,7 +264,7 @@ static gpointer process_selected_thread(gpointer data) {
         if (videos->len == 0) {
             if (job == JOB_FRAMES) {
                 ok = FALSE;
-                g_set_error(&error, GTCLIP_ERROR, 1, "Esos archivos son de audio y no tienen frames. Elegí Solo texto.");
+                g_set_error(&error, GTKLIP_ERROR, 1, "Esos archivos son de audio y no tienen frames. Elegí Solo texto.");
             }
         } else {
             IndexRequest request = {
@@ -298,7 +302,7 @@ static gpointer process_selected_thread(gpointer data) {
         if (!transcribe_videos(&request, picked, &error)) {
             if (indexed) {
                 GError *wrapped = NULL;
-                g_set_error(&wrapped, GTCLIP_ERROR, 1, "Los frames quedaron guardados. La transcripción falló: %s",
+                g_set_error(&wrapped, GTKLIP_ERROR, 1, "Los frames quedaron guardados. La transcripción falló: %s",
                             error != NULL ? error->message : "error desconocido");
                 g_clear_error(&error);
                 error = wrapped;
@@ -379,6 +383,7 @@ static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
     state->worker_done = FALSE;
     state->worker_ok = FALSE;
     state->worker_fraction = 0;
+    state->worker_pulse = FALSE;
     g_free(state->worker_error);
     state->worker_error = NULL;
     g_free(state->worker_status);
@@ -392,12 +397,12 @@ static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
     state->cancel = g_cancellable_new();
     gtk_widget_set_sensitive(state->select, FALSE);
     if (kind != WORK_SEARCH) {
-        gtclip_search_bar_set_enabled(state->search, FALSE);
+        gtklip_search_bar_set_enabled(state->search, FALSE);
     }
     gtk_widget_set_visible(state->progress, TRUE);
     gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->progress), 0);
     set_status(state, preparing_label(kind));
-    state->thread = g_thread_new("gtclip-worker", func, state);
+    state->thread = g_thread_new("gtklip-worker", func, state);
     state->poll_id = g_timeout_add(100, poll_worker, state);
 }
 
@@ -450,7 +455,7 @@ static void finish_worker(AppState *state) {
         }
         show_hits(state, hits);
         gtk_widget_set_sensitive(state->select, state->db != NULL);
-        gtclip_search_bar_set_enabled(state->search, TRUE);
+        gtklip_search_bar_set_enabled(state->search, TRUE);
         gtk_widget_set_visible(state->progress, FALSE);
         return;
     }
@@ -469,12 +474,17 @@ static gboolean poll_worker(gpointer data) {
     g_mutex_lock(&state->mu);
     g_autofree char *status = g_strdup(state->worker_status);
     double fraction = state->worker_fraction;
+    gboolean pulse = state->worker_pulse;
     gboolean done = state->worker_done;
     g_mutex_unlock(&state->mu);
 
     if (status != NULL && !state->closing) {
         set_status(state, status);
-        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->progress), CLAMP(fraction, 0.0, 1.0));
+        if (pulse) {
+            gtk_progress_bar_pulse(GTK_PROGRESS_BAR(state->progress));
+        } else {
+            gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->progress), CLAMP(fraction, 0.0, 1.0));
+        }
     }
     if (!done) {
         return G_SOURCE_CONTINUE;
@@ -575,8 +585,15 @@ static void on_videos_response(GtkNativeDialog *dialog, int response, gpointer u
                 "Solo frames", JOB_FRAMES, "Solo texto", JOB_TEXT, "Frames y texto", JOB_BOTH, "Cancelar",
                 GTK_RESPONSE_CANCEL, NULL);
             GtkWidget *label = gtk_label_new(
-                "Los audios solo se transcriben. Los videos pueden generar frames, texto o ambos.");
+                "Solo frames: cuando importa cómo se ve la escena y no lo que se dice, o cuando el audio de ese "
+                "archivo ya está transcrito. No corre Whisper.\n\n"
+                "Solo texto: grabaciones largas, clases, reuniones o un audio sin imagen. La búsqueda encuentra "
+                "palabras dichas. No recalcula las imágenes.\n\n"
+                "Frames y texto: el video importa por la imagen y por lo que se escucha. Es la opción más lenta.\n\n"
+                "Un archivo de audio no tiene frames.");
             gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+            gtk_label_set_xalign(GTK_LABEL(label), 0);
+            gtk_label_set_max_width_chars(GTK_LABEL(label), 52);
             gtk_widget_set_margin_top(label, 12);
             gtk_widget_set_margin_bottom(label, 12);
             gtk_widget_set_margin_start(label, 12);
@@ -674,27 +691,27 @@ static void state_free(gpointer data) {
     g_free(state);
 }
 
-GtkWidget *gtclip_window_new(GtkApplication *app) {
+GtkWidget *gtklip_window_new(GtkApplication *app) {
     AppState *state = g_new0(AppState, 1);
     g_mutex_init(&state->mu);
-    state->models_dir = gtclip_models_dir();
-    state->cache_dir = gtclip_cache_dir();
+    state->models_dir = gtklip_models_dir();
+    state->cache_dir = gtklip_cache_dir();
     g_mkdir_with_parents(state->cache_dir, 0700);
 
-    g_autofree char *db_path = gtclip_db_path();
+    g_autofree char *db_path = gtklip_db_path();
     GError *error = NULL;
     state->db = db_init(db_path, &error);
 
     GtkWidget *window = gtk_application_window_new(app);
     state->window = window;
-    gtk_window_set_title(GTK_WINDOW(window), "gtclip");
+    gtk_window_set_title(GTK_WINDOW(window), "gtklip");
     gtk_window_set_default_size(GTK_WINDOW(window), 1100, 720);
     g_object_set_data_full(G_OBJECT(window), "state", state, state_free);
     g_signal_connect(window, "destroy", G_CALLBACK(on_window_destroy), state);
 
     GtkWidget *header = gtk_header_bar_new();
     GtkWidget *titles = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    GtkWidget *title = gtk_label_new("gtclip");
+    GtkWidget *title = gtk_label_new("gtklip");
     GtkWidget *subtitle = gtk_label_new("Búsqueda semántica de video");
     gtk_widget_add_css_class(subtitle, "dim-label");
     gtk_box_append(GTK_BOX(titles), title);
@@ -715,10 +732,11 @@ GtkWidget *gtclip_window_new(GtkApplication *app) {
     g_signal_connect(state->select, "clicked", G_CALLBACK(on_select_clicked), state);
     gtk_box_append(GTK_BOX(root), state->select);
 
-    state->search = gtclip_search_bar_new(on_search, state);
+    state->search = gtklip_search_bar_new(on_search, state);
     gtk_box_append(GTK_BOX(root), state->search);
 
     state->progress = gtk_progress_bar_new();
+    gtk_progress_bar_set_pulse_step(GTK_PROGRESS_BAR(state->progress), 0.08);
     gtk_widget_set_visible(state->progress, FALSE);
     gtk_box_append(GTK_BOX(root), state->progress);
 
@@ -747,7 +765,7 @@ GtkWidget *gtclip_window_new(GtkApplication *app) {
 
     if (state->db == NULL) {
         set_status(state, error != NULL ? error->message : "No se pudo abrir la base de datos.");
-        gtclip_search_bar_set_enabled(state->search, FALSE);
+        gtklip_search_bar_set_enabled(state->search, FALSE);
         g_clear_error(&error);
     } else {
         refresh_idle_status(state);

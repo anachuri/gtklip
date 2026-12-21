@@ -1,4 +1,4 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "inference/clip_vision.h"
 
 #include "inference/ort_util.h"
@@ -34,16 +34,16 @@ void clip_vision_free(ClipVision *vision) {
 
 static float *preprocess_pixbuf(GdkPixbuf *pixbuf, GError **error) {
     if (gdk_pixbuf_get_colorspace(pixbuf) != GDK_COLORSPACE_RGB || gdk_pixbuf_get_bits_per_sample(pixbuf) != 8) {
-        g_set_error(error, GTCLIP_ERROR, 1, "La imagen no es RGB de 8 bits");
+        g_set_error(error, GTKLIP_ERROR, 1, "La imagen no es RGB de 8 bits");
         return NULL;
     }
     int channels = gdk_pixbuf_get_n_channels(pixbuf);
     if (channels != 3 && channels != 4) {
-        g_set_error(error, GTCLIP_ERROR, 1, "La imagen tiene %d canales", channels);
+        g_set_error(error, GTKLIP_ERROR, 1, "La imagen tiene %d canales", channels);
         return NULL;
     }
     if (gdk_pixbuf_get_width(pixbuf) != 224 || gdk_pixbuf_get_height(pixbuf) != 224) {
-        g_set_error(error, GTCLIP_ERROR, 1, "Se esperaba una imagen de 224x224");
+        g_set_error(error, GTKLIP_ERROR, 1, "Se esperaba una imagen de 224x224");
         return NULL;
     }
 

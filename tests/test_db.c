@@ -13,14 +13,14 @@ static void check(int cond, const char *message) {
 }
 
 int main(void) {
-    g_autofree char *dir = g_dir_make_tmp("gtclip-db-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("gtklip-db-XXXXXX", NULL);
     check(dir != NULL, "temp dir");
     if (dir == NULL) {
         return 1;
     }
     g_autofree char *path = g_build_filename(dir, "index.sqlite", NULL);
     GError *error = NULL;
-    GtclipDb *db = db_init(path, &error);
+    GtklipDb *db = db_init(path, &error);
     check(db != NULL, error != NULL ? error->message : "db_init");
     if (db == NULL) {
         return 1;
@@ -38,14 +38,14 @@ int main(void) {
     GPtrArray *rows = db_get_all_embeddings(db, &error);
     check(rows != NULL && rows->len == 2, "get all");
     if (rows != NULL && rows->len == 2) {
-        GtclipEmbedding *row = rows->pdata[0];
+        GtklipEmbedding *row = rows->pdata[0];
         check(g_strcmp0(row->video_path, "/tmp/a.mp4") == 0, "path");
         check(row->timestamp_seconds == 1.5, "timestamp");
         check(row->embedding_dim == 4, "dim");
         check(row->embedding[0] == 1.f && row->embedding[3] == 0.5f, "values");
         check(g_strcmp0(row->thumbnail_path, "/tmp/a.jpg") == 0, "thumb");
         for (guint i = 0; i < rows->len; i++) {
-            gtclip_embedding_free(rows->pdata[i]);
+            gtklip_embedding_free(rows->pdata[i]);
         }
         g_ptr_array_free(rows, TRUE);
     }
@@ -56,7 +56,7 @@ int main(void) {
     GPtrArray *said = db_search_transcripts(db, "playa", 10, &error);
     check(said != NULL && said->len == 1, "fts playa");
     if (said != NULL && said->len == 1) {
-        GtclipTranscriptHit *hit = said->pdata[0];
+        GtklipTranscriptHit *hit = said->pdata[0];
         check(strstr(hit->text, "playa") != NULL, "fts text");
         check(hit->t0_seconds == 1.5, "fts t0");
     }
@@ -88,7 +88,14 @@ int main(void) {
     }
     check(db_frame_count(db) == 1, "b still indexed");
 
+    check(db_video_remember(db, "/tmp/a.mp4", 12.5, 640, 360, "h264", NULL, 1000, 50, &error), "remember a");
+    GtklipVideoId id = {0};
+    check(db_video_id(db, "/tmp/a.mp4", &id, &error) && id.present, "video id");
+    check(id.size_bytes == 1000 && id.mtime_seconds == 50, "video identity");
+    check(db_frame_count_for(db, "/tmp/b.mp4") == 1, "frames for b");
+
     check(db_clear(db, &error), "clear");
+    check(db_video_id(db, "/tmp/a.mp4", &id, &error) && !id.present, "video cleared");
     check(db_frame_count(db) == 0, "count after clear");
     check(db_transcript_pending_count(db) == 0, "pending after clear");
     db_close(db);

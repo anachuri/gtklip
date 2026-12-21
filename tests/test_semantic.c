@@ -41,13 +41,13 @@ static void free_hits(GPtrArray *hits) {
 }
 
 int main(void) {
-    g_autofree char *models = gtclip_models_dir();
+    g_autofree char *models = gtklip_models_dir();
     if (models == NULL || g_find_program_in_path("ffmpeg") == NULL) {
         fprintf(stderr, "SKIP models or ffmpeg missing\n");
         return 77;
     }
 
-    g_autofree char *dir = g_dir_make_tmp("gtclip-sem-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("gtklip-sem-XXXXXX", NULL);
     g_autofree char *red = g_build_filename(dir, "red.mp4", NULL);
     g_autofree char *blue = g_build_filename(dir, "blue.mp4", NULL);
     g_autofree char *db_path = g_build_filename(dir, "index.sqlite", NULL);
@@ -58,7 +58,7 @@ int main(void) {
         return 1;
     }
 
-    GtclipDb *db = db_init(db_path, &error);
+    GtklipDb *db = db_init(db_path, &error);
     if (db == NULL) {
         fprintf(stderr, "FAIL db: %s\n", error->message);
         return 1;

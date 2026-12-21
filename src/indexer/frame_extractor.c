@@ -1,10 +1,10 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "indexer/frame_extractor.h"
 
 #include <string.h>
 #include <sys/wait.h>
 
-void gtclip_frame_free(GtclipFrame *frame) {
+void gtklip_frame_free(GtklipFrame *frame) {
     if (frame == NULL) {
         return;
     }
@@ -32,34 +32,24 @@ static char *tail(const char *text, gsize max_len) {
 gboolean frame_extractor_extract(const char *video_path, const char *out_dir, double interval_seconds,
                                  GPtrArray **out_frames, GError **error) {
     if (interval_seconds <= 0.0) {
-        g_set_error(error, GTCLIP_ERROR, 1, "El intervalo de frames tiene que ser positivo");
+        g_set_error(error, GTKLIP_ERROR, 1, "El intervalo de frames tiene que ser positivo");
         return FALSE;
     }
     if (g_mkdir_with_parents(out_dir, 0700) != 0) {
-        g_set_error(error, GTCLIP_ERROR, 1, "No se pudo crear %s", out_dir);
+        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear %s", out_dir);
         return FALSE;
     }
 
-    g_autofree char *filter =
-        g_strdup_printf("fps=%g,scale=224:224:force_original_aspect_ratio=increase,crop=224:224",
-                        1.0 / interval_seconds);
+    /* First frame, each hard cut (scene score > 0.3), and a frame whenever the
+     * last kept one is already interval_seconds old. showinfo prints pts_time. */
+    g_autofree char *filter = g_strdup_printf(
+        "select='eq(n,0)+gt(scene,0.3)+gte(t-prev_selected_t,%g)',"
+        "scale=224:224:force_original_aspect_ratio=increase,crop=224:224,showinfo",
+        interval_seconds);
     g_autofree char *pattern = g_build_filename(out_dir, "frame_%06d.jpg", NULL);
 
-    char *argv[] = {"ffmpeg",
-                    "-nostdin",
-                    "-hide_banner",
-                    "-loglevel",
-                    "error",
-                    "-y",
-                    "-an",
-                    "-i",
-                    (char *)video_path,
-                    "-vf",
-                    filter,
-                    "-q:v",
-                    "3",
-                    pattern,
-                    NULL};
+    char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-y",     "-an", "-i",  (char *)video_path, "-vf",
+                    filter,   "-fps_mode", "vfr",         "-q:v",    "3",   pattern, NULL};
 
     g_autofree char *stderr_buf = NULL;
     int exit_status = 0;
@@ -72,7 +62,7 @@ gboolean frame_extractor_extract(const char *video_path, const char *out_dir, do
     }
     if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
         g_autofree char *detail = tail(stderr_buf, 600);
-        g_set_error(error, GTCLIP_ERROR, 1, "ffmpeg no pudo leer el video (%s): %s", video_path,
+        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no pudo leer el video (%s): %s", video_path,
                     detail[0] != '\0' ? detail : "sin mensaje");
         return FALSE;
     }
@@ -92,18 +82,39 @@ gboolean frame_extractor_extract(const char *video_path, const char *out_dir, do
     g_ptr_array_sort(names, cmp_path);
 
     if (names->len == 0) {
-        g_set_error(error, GTCLIP_ERROR, 1, "ffmpeg no generó frames para %s", video_path);
+        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no generó frames para %s", video_path);
         g_ptr_array_free(names, TRUE);
         return FALSE;
     }
 
-    GPtrArray *frames = g_ptr_array_new_with_free_func((GDestroyNotify)gtclip_frame_free);
+    GArray *times = g_array_new(FALSE, FALSE, sizeof(double));
+    const char *cursor = stderr_buf;
+    while (cursor != NULL && (cursor = strstr(cursor, "pts_time:")) != NULL) {
+        cursor += strlen("pts_time:");
+        char *end = NULL;
+        double stamp = g_ascii_strtod(cursor, &end);
+        if (end == cursor) {
+            continue;
+        }
+        g_array_append_val(times, stamp);
+        cursor = end;
+    }
+    if (times->len != names->len) {
+        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg devolvió %u frames y %u tiempos para %s", names->len, times->len,
+                    video_path);
+        g_array_free(times, TRUE);
+        g_ptr_array_free(names, TRUE);
+        return FALSE;
+    }
+
+    GPtrArray *frames = g_ptr_array_new_with_free_func((GDestroyNotify)gtklip_frame_free);
     for (guint i = 0; i < names->len; i++) {
-        GtclipFrame *frame = g_new0(GtclipFrame, 1);
+        GtklipFrame *frame = g_new0(GtklipFrame, 1);
         frame->image_path = g_build_filename(out_dir, (char *)names->pdata[i], NULL);
-        frame->timestamp_seconds = (double)i * interval_seconds;
+        frame->timestamp_seconds = g_array_index(times, double, i);
         g_ptr_array_add(frames, frame);
     }
+    g_array_free(times, TRUE);
     g_ptr_array_free(names, TRUE);
     *out_frames = frames;
     return TRUE;

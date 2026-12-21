@@ -1,5 +1,5 @@
 project(
-  'gtclip',
+  'gtklip',
   'c',
   version: '0.1.0',
   default_options: ['c_std=c11', 'warning_level=2'],
@@ -60,6 +60,7 @@ core = files(
   'src/common.c',
   'src/paths.c',
   'src/indexer/db.c',
+  'src/indexer/media_info.c',
   'src/indexer/frame_extractor.c',
   'src/indexer/pipeline.c',
   'src/search/cosine_similarity.c',
@@ -82,7 +83,7 @@ whisper = declare_dependency(
 )
 
 executable(
-  'gtclip',
+  'gtklip',
   sources: ['src/main.c', 'src/ui/window.c', 'src/ui/search_bar.c', 'src/ui/color_scheme.c', core],
   include_directories: inc,
   dependencies: [gtk, pixbuf, glib, sqlite, ort, whisper, libm],

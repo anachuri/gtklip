@@ -1,4 +1,4 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "inference/clip_text.h"
 
 #include "inference/ort_util.h"
@@ -29,7 +29,7 @@ static const char *skip_ws(const char *p) {
 static char *parse_json_string(const char **pp, GError **error) {
     const char *p = *pp;
     if (*p != '"') {
-        g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: se esperaba una cadena");
+        g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: se esperaba una cadena");
         return NULL;
     }
     p++;
@@ -43,7 +43,7 @@ static char *parse_json_string(const char **pp, GError **error) {
         p++;
         if (*p == '\0') {
             g_string_free(out, TRUE);
-            g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: escape truncado");
+            g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: escape truncado");
             return NULL;
         }
         if (*p == 'u') {
@@ -53,7 +53,7 @@ static char *parse_json_string(const char **pp, GError **error) {
                 int hex = g_ascii_xdigit_value(*p);
                 if (hex < 0) {
                     g_string_free(out, TRUE);
-                    g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: \\u inválido");
+                    g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: \\u inválido");
                     return NULL;
                 }
                 cp = (cp << 4) | (unsigned int)hex;
@@ -71,7 +71,7 @@ static char *parse_json_string(const char **pp, GError **error) {
             decoded = '\r';
         } else if (*p != '"' && *p != '\\' && *p != '/') {
             g_string_free(out, TRUE);
-            g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: escape \\%c desconocido", *p);
+            g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: escape \\%c desconocido", *p);
             return NULL;
         }
         g_string_append_c(out, decoded);
@@ -79,7 +79,7 @@ static char *parse_json_string(const char **pp, GError **error) {
     }
     if (*p != '"') {
         g_string_free(out, TRUE);
-        g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: cadena sin cerrar");
+        g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: cadena sin cerrar");
         return NULL;
     }
     *pp = p + 1;
@@ -93,7 +93,7 @@ static gboolean load_vocab(ClipTokenizer *tokenizer, const char *path, GError **
     }
     const char *p = skip_ws(contents);
     if (*p != '{') {
-        g_set_error(error, GTCLIP_ERROR, 1, "vocab.json no es un objeto JSON");
+        g_set_error(error, GTKLIP_ERROR, 1, "vocab.json no es un objeto JSON");
         return FALSE;
     }
     p++;
@@ -109,7 +109,7 @@ static gboolean load_vocab(ClipTokenizer *tokenizer, const char *path, GError **
         }
         p = skip_ws(p);
         if (*p != ':') {
-            g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: falta ':'");
+            g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: falta ':'");
             return FALSE;
         }
         p++;
@@ -117,7 +117,7 @@ static gboolean load_vocab(ClipTokenizer *tokenizer, const char *path, GError **
         char *end = NULL;
         long id = strtol(p, &end, 10);
         if (end == p) {
-            g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: id inválido para '%s'", key);
+            g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: id inválido para '%s'", key);
             return FALSE;
         }
         p = end;
@@ -132,14 +132,14 @@ static gboolean load_vocab(ClipTokenizer *tokenizer, const char *path, GError **
         if (*p == '}') {
             break;
         }
-        g_set_error(error, GTCLIP_ERROR, 1, "vocab.json: se esperaba ',' o '}'");
+        g_set_error(error, GTKLIP_ERROR, 1, "vocab.json: se esperaba ',' o '}'");
         return FALSE;
     }
 
     int *sot = g_hash_table_lookup(tokenizer->vocab, "<|startoftext|>");
     int *eot = g_hash_table_lookup(tokenizer->vocab, "<|endoftext|>");
     if (sot == NULL || eot == NULL) {
-        g_set_error(error, GTCLIP_ERROR, 1, "El vocabulario no tiene los tokens especiales de CLIP");
+        g_set_error(error, GTKLIP_ERROR, 1, "El vocabulario no tiene los tokens especiales de CLIP");
         return FALSE;
     }
     tokenizer->sot_id = *sot;
@@ -176,7 +176,7 @@ static gboolean load_merges(ClipTokenizer *tokenizer, const char *path, GError *
     }
     g_strfreev(lines);
     if (rank == 0) {
-        g_set_error(error, GTCLIP_ERROR, 1, "merges.txt no tiene pares BPE");
+        g_set_error(error, GTKLIP_ERROR, 1, "merges.txt no tiene pares BPE");
         return FALSE;
     }
     return TRUE;
@@ -404,7 +404,7 @@ static gboolean bpe_word(ClipTokenizer *tokenizer, const char *encoded, GArray *
         const char *symbol = word->pdata[i];
         int *id = g_hash_table_lookup(tokenizer->vocab, symbol);
         if (id == NULL) {
-            g_set_error(error, GTCLIP_ERROR, 1, "Token BPE fuera del vocabulario: %s", symbol);
+            g_set_error(error, GTKLIP_ERROR, 1, "Token BPE fuera del vocabulario: %s", symbol);
             g_ptr_array_free(word, TRUE);
             return FALSE;
         }
@@ -416,12 +416,12 @@ static gboolean bpe_word(ClipTokenizer *tokenizer, const char *encoded, GArray *
 
 gboolean clip_tokenizer_encode(ClipTokenizer *tokenizer, const char *text, int64_t *ids, int64_t *attention_mask,
                                GError **error) {
-    memset(ids, 0, sizeof(int64_t) * GTCLIP_CONTEXT_LENGTH);
+    memset(ids, 0, sizeof(int64_t) * GTKLIP_CONTEXT_LENGTH);
     if (attention_mask != NULL) {
-        memset(attention_mask, 0, sizeof(int64_t) * GTCLIP_CONTEXT_LENGTH);
+        memset(attention_mask, 0, sizeof(int64_t) * GTKLIP_CONTEXT_LENGTH);
     }
     if (!g_utf8_validate(text, -1, NULL)) {
-        g_set_error(error, GTCLIP_ERROR, 1, "La consulta no es UTF-8 válido");
+        g_set_error(error, GTKLIP_ERROR, 1, "La consulta no es UTF-8 válido");
         return FALSE;
     }
 
@@ -447,7 +447,7 @@ gboolean clip_tokenizer_encode(ClipTokenizer *tokenizer, const char *text, int64
     }
 
     ids[0] = tokenizer->sot_id;
-    int room = GTCLIP_CONTEXT_LENGTH - 2;
+    int room = GTKLIP_CONTEXT_LENGTH - 2;
     int n = (int)body->len;
     if (n > room) {
         n = room;
@@ -492,8 +492,8 @@ void clip_text_free(ClipText *text) {
 }
 
 gboolean clip_text_embed(ClipText *text, const char *query, float *out_embed, GError **error) {
-    int64_t ids[GTCLIP_CONTEXT_LENGTH];
-    int64_t mask[GTCLIP_CONTEXT_LENGTH];
+    int64_t ids[GTKLIP_CONTEXT_LENGTH];
+    int64_t mask[GTKLIP_CONTEXT_LENGTH];
     if (!clip_tokenizer_encode(text->tokenizer, query, ids, mask, error)) {
         return FALSE;
     }
@@ -504,7 +504,7 @@ gboolean clip_text_embed(ClipText *text, const char *query, float *out_embed, GE
         .name = "input_ids",
         .data = ids,
         .nbytes = sizeof(ids),
-        .shape = {1, GTCLIP_CONTEXT_LENGTH},
+        .shape = {1, GTKLIP_CONTEXT_LENGTH},
         .rank = 2,
         .type = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64,
     };
@@ -513,7 +513,7 @@ gboolean clip_text_embed(ClipText *text, const char *query, float *out_embed, GE
             .name = "attention_mask",
             .data = mask,
             .nbytes = sizeof(mask),
-            .shape = {1, GTCLIP_CONTEXT_LENGTH},
+            .shape = {1, GTKLIP_CONTEXT_LENGTH},
             .rank = 2,
             .type = ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64,
         };

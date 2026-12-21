@@ -5,8 +5,8 @@
 #include <string.h>
 
 static int expect_ids(ClipTokenizer *tokenizer, const char *text, const int64_t *want, int n_want) {
-    int64_t ids[GTCLIP_CONTEXT_LENGTH];
-    int64_t mask[GTCLIP_CONTEXT_LENGTH];
+    int64_t ids[GTKLIP_CONTEXT_LENGTH];
+    int64_t mask[GTKLIP_CONTEXT_LENGTH];
     GError *error = NULL;
     if (!clip_tokenizer_encode(tokenizer, text, ids, mask, &error)) {
         fprintf(stderr, "FAIL encode '%s': %s\n", text, error->message);
@@ -19,7 +19,7 @@ static int expect_ids(ClipTokenizer *tokenizer, const char *text, const int64_t 
             return 1;
         }
     }
-    for (int i = n_want; i < GTCLIP_CONTEXT_LENGTH; i++) {
+    for (int i = n_want; i < GTKLIP_CONTEXT_LENGTH; i++) {
         if (ids[i] != 0) {
             fprintf(stderr, "FAIL '%s' padding id[%d]=%lld\n", text, i, (long long)ids[i]);
             return 1;
@@ -37,7 +37,7 @@ static int expect_ids(ClipTokenizer *tokenizer, const char *text, const int64_t 
 }
 
 int main(void) {
-    g_autofree char *models = gtclip_models_dir();
+    g_autofree char *models = gtklip_models_dir();
     if (models == NULL) {
         fprintf(stderr, "SKIP models not downloaded\n");
         return 77;

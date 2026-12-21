@@ -9,7 +9,7 @@
 typedef void (*IndexProgressFunc)(const char *status, double fraction, gpointer user_data);
 
 typedef struct {
-    GtclipDb *db;
+    GtklipDb *db;
     ClipVision **vision;
     const char *models_dir;
     const char *folder;

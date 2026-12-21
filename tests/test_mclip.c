@@ -29,7 +29,7 @@ static int expect_ids(MclipVocab *vocab, const char *text, const int64_t *want, 
 }
 
 int main(void) {
-    g_autofree char *models = gtclip_models_dir();
+    g_autofree char *models = gtklip_models_dir();
     if (models == NULL) {
         fprintf(stderr, "SKIP models missing\n");
         return 77;

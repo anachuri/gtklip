@@ -2,7 +2,7 @@
 
 #include "common.h"
 
-typedef struct GtclipDb GtclipDb;
+typedef struct GtklipDb GtklipDb;
 
 typedef struct {
     char *video_path;
@@ -10,29 +10,42 @@ typedef struct {
     float *embedding;
     int embedding_dim;
     char *thumbnail_path;
-} GtclipEmbedding;
+} GtklipEmbedding;
 
-GtclipDb *db_init(const char *path, GError **error);
-void db_close(GtclipDb *db);
+GtklipDb *db_init(const char *path, GError **error);
+void db_close(GtklipDb *db);
 
-gboolean db_clear(GtclipDb *db, GError **error);
-gboolean db_begin(GtclipDb *db, GError **error);
-gboolean db_commit(GtclipDb *db, GError **error);
-gboolean db_rollback(GtclipDb *db, GError **error);
+gboolean db_clear(GtklipDb *db, GError **error);
+gboolean db_begin(GtklipDb *db, GError **error);
+gboolean db_commit(GtklipDb *db, GError **error);
+gboolean db_rollback(GtklipDb *db, GError **error);
 
-gboolean db_insert_embedding(GtclipDb *db, const char *video_path, double timestamp_seconds,
+gboolean db_insert_embedding(GtklipDb *db, const char *video_path, double timestamp_seconds,
                              const float *embedding, int embedding_dim, const char *thumbnail_path,
                              GError **error);
 /* Drops every vision row of one video. Other videos stay. */
-gboolean db_delete_video_frames(GtclipDb *db, const char *video_path, GError **error);
+gboolean db_delete_video_frames(GtklipDb *db, const char *video_path, GError **error);
 /* Drops transcript segments, the FTS rows and transcript_state for one video. */
-gboolean db_delete_video_transcript(GtclipDb *db, const char *video_path, GError **error);
+gboolean db_delete_video_transcript(GtklipDb *db, const char *video_path, GError **error);
 
-/* Caller owns the array and each GtclipEmbedding (free with gtclip_embedding_free). */
-GPtrArray *db_get_all_embeddings(GtclipDb *db, GError **error);
-void gtclip_embedding_free(GtclipEmbedding *row);
+/* Caller owns the array and each GtklipEmbedding (free with gtklip_embedding_free). */
+GPtrArray *db_get_all_embeddings(GtklipDb *db, GError **error);
+void gtklip_embedding_free(GtklipEmbedding *row);
 
-int db_frame_count(GtclipDb *db);
+int db_frame_count(GtklipDb *db);
+int db_frame_count_for(GtklipDb *db, const char *video_path);
+
+typedef struct {
+    gboolean present;
+    gint64 size_bytes;
+    gint64 mtime_seconds;
+} GtklipVideoId;
+
+/* present is FALSE when the path has no videos row. */
+gboolean db_video_id(GtklipDb *db, const char *video_path, GtklipVideoId *out, GError **error);
+gboolean db_video_remember(GtklipDb *db, const char *video_path, double duration_seconds, int width, int height,
+                           const char *video_codec, const char *creation_time, gint64 size_bytes,
+                           gint64 mtime_seconds, GError **error);
 
 typedef struct {
     char *video_path;
@@ -41,19 +54,19 @@ typedef struct {
     char *text;
     char *thumbnail_path;
     float rank;
-} GtclipTranscriptHit;
+} GtklipTranscriptHit;
 
-void gtclip_transcript_hit_free(GtclipTranscriptHit *hit);
+void gtklip_transcript_hit_free(GtklipTranscriptHit *hit);
 
-gboolean db_insert_transcript(GtclipDb *db, const char *video_path, double t0_seconds, double t1_seconds,
+gboolean db_insert_transcript(GtklipDb *db, const char *video_path, double t0_seconds, double t1_seconds,
                               const char *text, const char *thumbnail_path, GError **error);
-gboolean db_transcript_mark(GtclipDb *db, const char *video_path, const char *status, GError **error);
-gboolean db_transcript_is_done(GtclipDb *db, const char *video_path);
+gboolean db_transcript_mark(GtklipDb *db, const char *video_path, const char *status, GError **error);
+gboolean db_transcript_is_done(GtklipDb *db, const char *video_path);
 /* Distinct indexed videos that have no transcript_state row yet. Caller frees the strings and the array. */
-GPtrArray *db_videos_pending_transcript(GtclipDb *db, GError **error);
-int db_transcript_pending_count(GtclipDb *db);
-GPtrArray *db_search_transcripts(GtclipDb *db, const char *query, int limit, GError **error);
+GPtrArray *db_videos_pending_transcript(GtklipDb *db, GError **error);
+int db_transcript_pending_count(GtklipDb *db);
+GPtrArray *db_search_transcripts(GtklipDb *db, const char *query, int limit, GError **error);
 
-gboolean db_meta_set(GtclipDb *db, const char *key, const char *value, GError **error);
+gboolean db_meta_set(GtklipDb *db, const char *key, const char *value, GError **error);
 /* NULL if the key is missing. */
-char *db_meta_get(GtclipDb *db, const char *key);
+char *db_meta_get(GtklipDb *db, const char *key);

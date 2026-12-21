@@ -18,7 +18,7 @@ int main(void) {
         fprintf(stderr, "SKIP ffmpeg missing\n");
         return 77;
     }
-    g_autofree char *dir = g_dir_make_tmp("gtclip-frames-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("gtklip-frames-XXXXXX", NULL);
     g_autofree char *video = g_build_filename(dir, "clip.mp4", NULL);
     g_autofree char *frames = g_build_filename(dir, "frames", NULL);
     GError *error = NULL;
@@ -35,7 +35,7 @@ int main(void) {
         fprintf(stderr, "FAIL no frames\n");
         return 1;
     }
-    GtclipFrame *first = out->pdata[0];
+    GtklipFrame *first = out->pdata[0];
     if (first->timestamp_seconds != 0.0 || !g_file_test(first->image_path, G_FILE_TEST_IS_REGULAR)) {
         fprintf(stderr, "FAIL first frame\n");
         return 1;

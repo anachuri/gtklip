@@ -1,4 +1,4 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "ui/color_scheme.h"
 
 #define PORTAL_BUS "org.freedesktop.portal.Desktop"
@@ -7,7 +7,7 @@
 #define APPEARANCE_NS "org.freedesktop.appearance"
 #define COLOR_KEY "color-scheme"
 
-gboolean gtclip_scheme_is_dark(unsigned int color_scheme, const char *gtk_theme) {
+gboolean gtklip_scheme_is_dark(unsigned int color_scheme, const char *gtk_theme) {
     if (color_scheme == 1) {
         return TRUE;
     }
@@ -24,7 +24,7 @@ static void apply_scheme(unsigned int color_scheme) {
     }
     g_autofree char *theme = NULL;
     g_object_get(settings, "gtk-theme-name", &theme, NULL);
-    gboolean dark = gtclip_scheme_is_dark(color_scheme, theme);
+    gboolean dark = gtklip_scheme_is_dark(color_scheme, theme);
     g_object_set(settings, "gtk-application-prefer-dark-theme", dark, NULL);
 }
 
@@ -122,7 +122,7 @@ static void on_gsettings_changed(GSettings *settings, char *key, gpointer user_d
     apply_scheme(scheme);
 }
 
-void gtclip_color_scheme_install(GtkApplication *app) {
+void gtklip_color_scheme_install(GtkApplication *app) {
     GError *error = NULL;
     GDBusProxy *proxy = g_dbus_proxy_new_for_bus_sync(G_BUS_TYPE_SESSION, G_DBUS_PROXY_FLAGS_NONE, NULL, PORTAL_BUS,
                                                       PORTAL_PATH, PORTAL_IFACE, NULL, &error);
@@ -130,7 +130,7 @@ void gtclip_color_scheme_install(GtkApplication *app) {
     if (proxy != NULL) {
         scheme = scheme_from_portal(proxy);
         g_signal_connect(proxy, "g-signal", G_CALLBACK(on_portal_signal), NULL);
-        g_object_set_data_full(G_OBJECT(app), "gtclip-color-portal", proxy, g_object_unref);
+        g_object_set_data_full(G_OBJECT(app), "gtklip-color-portal", proxy, g_object_unref);
     } else {
         g_debug("sin portal de apariencia: %s", error != NULL ? error->message : "desconocido");
         g_clear_error(&error);
@@ -141,7 +141,7 @@ void gtclip_color_scheme_install(GtkApplication *app) {
         if (schema != NULL && g_settings_schema_has_key(schema, "color-scheme")) {
             GSettings *gnome = g_settings_new("org.gnome.desktop.interface");
             g_signal_connect(gnome, "changed::color-scheme", G_CALLBACK(on_gsettings_changed), NULL);
-            g_object_set_data_full(G_OBJECT(app), "gtclip-color-gsettings", gnome, g_object_unref);
+            g_object_set_data_full(G_OBJECT(app), "gtklip-color-gsettings", gnome, g_object_unref);
         }
         g_clear_pointer(&schema, g_settings_schema_unref);
     }

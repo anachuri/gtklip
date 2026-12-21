@@ -1,4 +1,4 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "ui/search_bar.h"
 
 /* Wait until typing pauses. 250 ms from GtkSearchEntry fires between words. */
@@ -7,7 +7,7 @@
 typedef struct {
     GtkWidget *entry;
     guint timeout_id;
-    GtclipSearchFunc func;
+    GtklipSearchFunc func;
     gpointer user_data;
 } SearchBar;
 
@@ -77,7 +77,7 @@ static void set_placeholder(GtkWidget *widget, const char *text) {
     }
 }
 
-GtkWidget *gtclip_search_bar_new(GtclipSearchFunc func, gpointer user_data) {
+GtkWidget *gtklip_search_bar_new(GtklipSearchFunc func, gpointer user_data) {
     GtkWidget *entry = gtk_search_entry_new();
     /* GTK 4.8: GtkSearchEntry is not a GtkEntry. The placeholder lives on the inner GtkText. */
     set_placeholder(entry, "Describí una escena…");
@@ -87,7 +87,7 @@ GtkWidget *gtclip_search_bar_new(GtclipSearchFunc func, gpointer user_data) {
     bar->entry = entry;
     bar->func = func;
     bar->user_data = user_data;
-    g_object_set_data_full(G_OBJECT(entry), "gtclip-search-bar", bar, g_free);
+    g_object_set_data_full(G_OBJECT(entry), "gtklip-search-bar", bar, g_free);
     /* GtkSearchEntry already delays search-changed. Keep that at 0 and debounce here,
      * so each keystroke restarts a single timer. */
     gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(entry), 0);
@@ -97,6 +97,6 @@ GtkWidget *gtclip_search_bar_new(GtclipSearchFunc func, gpointer user_data) {
     return entry;
 }
 
-void gtclip_search_bar_set_enabled(GtkWidget *entry, gboolean enabled) {
+void gtklip_search_bar_set_enabled(GtkWidget *entry, gboolean enabled) {
     gtk_widget_set_sensitive(entry, enabled);
 }

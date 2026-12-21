@@ -1,4 +1,4 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "inference/whisper_rt.h"
 
 #include <whisper.h>
@@ -35,14 +35,14 @@ static bool encoder_begin(struct whisper_context *ctx, struct whisper_state *sta
 
 WhisperRt *whisper_rt_open(const char *model_path, GError **error) {
     if (!g_file_test(model_path, G_FILE_TEST_IS_REGULAR)) {
-        g_set_error(error, GTCLIP_ERROR, 1, "No se encontró el modelo Whisper en %s", model_path);
+        g_set_error(error, GTKLIP_ERROR, 1, "No se encontró el modelo Whisper en %s", model_path);
         return NULL;
     }
     whisper_log_set(whisper_log, NULL);
     struct whisper_context_params cparams = whisper_context_default_params();
     struct whisper_context *ctx = whisper_init_from_file_with_params(model_path, cparams);
     if (ctx == NULL) {
-        g_set_error(error, GTCLIP_ERROR, 1, "No se pudo cargar %s", model_path);
+        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo cargar %s", model_path);
         return NULL;
     }
     WhisperRt *rt = g_new0(WhisperRt, 1);
@@ -66,7 +66,7 @@ gboolean whisper_rt_transcribe(WhisperRt *rt, const float *samples, int n_sample
         return TRUE;
     }
     if (cancel != NULL && g_cancellable_is_cancelled(cancel)) {
-        g_set_error(error, GTCLIP_ERROR, 1, "Transcripción cancelada");
+        g_set_error(error, GTKLIP_ERROR, 1, "Transcripción cancelada");
         return FALSE;
     }
 
@@ -90,9 +90,9 @@ gboolean whisper_rt_transcribe(WhisperRt *rt, const float *samples, int n_sample
     rt->cancel = NULL;
     if (rc != 0) {
         if (cancel != NULL && g_cancellable_is_cancelled(cancel)) {
-            g_set_error(error, GTCLIP_ERROR, 1, "Transcripción cancelada");
+            g_set_error(error, GTKLIP_ERROR, 1, "Transcripción cancelada");
         } else {
-            g_set_error(error, GTCLIP_ERROR, 1, "whisper.cpp no pudo transcribir el audio");
+            g_set_error(error, GTKLIP_ERROR, 1, "whisper.cpp no pudo transcribir el audio");
         }
         return FALSE;
     }

@@ -1,42 +1,42 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "indexer/db.h"
 
 #include <sqlite3.h>
 #include <string.h>
 
-struct GtclipDb {
+struct GtklipDb {
     sqlite3 *db;
     sqlite3_stmt *insert_stmt;
 };
 
-static gboolean db_fail(GtclipDb *db, int rc, GError **error) {
-    g_set_error(error, GTCLIP_ERROR, rc, "SQLite: %s", sqlite3_errmsg(db->db));
+static gboolean db_fail(GtklipDb *db, int rc, GError **error) {
+    g_set_error(error, GTKLIP_ERROR, rc, "SQLite: %s", sqlite3_errmsg(db->db));
     return FALSE;
 }
 
-static gboolean db_exec(GtclipDb *db, const char *sql, GError **error) {
+static gboolean db_exec(GtklipDb *db, const char *sql, GError **error) {
     char *errmsg = NULL;
     int rc = sqlite3_exec(db->db, sql, NULL, NULL, &errmsg);
     if (rc != SQLITE_OK) {
-        g_set_error(error, GTCLIP_ERROR, rc, "SQLite: %s", errmsg != NULL ? errmsg : sqlite3_errmsg(db->db));
+        g_set_error(error, GTKLIP_ERROR, rc, "SQLite: %s", errmsg != NULL ? errmsg : sqlite3_errmsg(db->db));
         sqlite3_free(errmsg);
         return FALSE;
     }
     return TRUE;
 }
 
-GtclipDb *db_init(const char *path, GError **error) {
+GtklipDb *db_init(const char *path, GError **error) {
     g_autofree char *parent = g_path_get_dirname(path);
     if (g_mkdir_with_parents(parent, 0700) != 0) {
-        g_set_error(error, GTCLIP_ERROR, 1, "No se pudo crear el directorio de datos %s", parent);
+        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear el directorio de datos %s", parent);
         return NULL;
     }
 
-    GtclipDb *db = g_new0(GtclipDb, 1);
+    GtklipDb *db = g_new0(GtklipDb, 1);
     int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
     int rc = sqlite3_open_v2(path, &db->db, flags, NULL);
     if (rc != SQLITE_OK) {
-        g_set_error(error, GTCLIP_ERROR, rc, "No se pudo abrir %s: %s", path,
+        g_set_error(error, GTKLIP_ERROR, rc, "No se pudo abrir %s: %s", path,
                     db->db != NULL ? sqlite3_errmsg(db->db) : "sqlite3_open_v2");
         db_close(db);
         return NULL;
@@ -53,6 +53,16 @@ GtclipDb *db_init(const char *path, GError **error) {
         "CREATE TABLE IF NOT EXISTS meta ("
         "  key TEXT PRIMARY KEY,"
         "  value TEXT NOT NULL"
+        ");"
+        "CREATE TABLE IF NOT EXISTS videos ("
+        "  video_path TEXT PRIMARY KEY,"
+        "  duration_seconds REAL,"
+        "  width INTEGER,"
+        "  height INTEGER,"
+        "  video_codec TEXT,"
+        "  creation_time TEXT,"
+        "  size_bytes INTEGER,"
+        "  mtime_seconds INTEGER"
         ");"
         "CREATE TABLE IF NOT EXISTS transcript_segments ("
         "  id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -95,7 +105,7 @@ GtclipDb *db_init(const char *path, GError **error) {
     return db;
 }
 
-void db_close(GtclipDb *db) {
+void db_close(GtklipDb *db) {
     if (db == NULL) {
         return;
     }
@@ -108,28 +118,29 @@ void db_close(GtclipDb *db) {
     g_free(db);
 }
 
-gboolean db_clear(GtclipDb *db, GError **error) {
+gboolean db_clear(GtklipDb *db, GError **error) {
     return db_exec(db,
                    "DELETE FROM transcript_segments;"
                    "INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');"
                    "DELETE FROM transcript_state;"
-                   "DELETE FROM frames;",
+                   "DELETE FROM frames;"
+                   "DELETE FROM videos;",
                    error);
 }
 
-gboolean db_begin(GtclipDb *db, GError **error) {
+gboolean db_begin(GtklipDb *db, GError **error) {
     return db_exec(db, "BEGIN IMMEDIATE;", error);
 }
 
-gboolean db_commit(GtclipDb *db, GError **error) {
+gboolean db_commit(GtklipDb *db, GError **error) {
     return db_exec(db, "COMMIT;", error);
 }
 
-gboolean db_rollback(GtclipDb *db, GError **error) {
+gboolean db_rollback(GtklipDb *db, GError **error) {
     return db_exec(db, "ROLLBACK;", error);
 }
 
-gboolean db_insert_embedding(GtclipDb *db, const char *video_path, double timestamp_seconds,
+gboolean db_insert_embedding(GtklipDb *db, const char *video_path, double timestamp_seconds,
                              const float *embedding, int embedding_dim, const char *thumbnail_path,
                              GError **error) {
     sqlite3_reset(db->insert_stmt);
@@ -154,7 +165,7 @@ gboolean db_insert_embedding(GtclipDb *db, const char *video_path, double timest
     return TRUE;
 }
 
-static gboolean db_exec_path(GtclipDb *db, const char *sql, const char *video_path, GError **error) {
+static gboolean db_exec_path(GtklipDb *db, const char *sql, const char *video_path, GError **error) {
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
     if (rc != SQLITE_OK) {
@@ -169,18 +180,18 @@ static gboolean db_exec_path(GtclipDb *db, const char *sql, const char *video_pa
     return TRUE;
 }
 
-gboolean db_delete_video_frames(GtclipDb *db, const char *video_path, GError **error) {
+gboolean db_delete_video_frames(GtklipDb *db, const char *video_path, GError **error) {
     return db_exec_path(db, "DELETE FROM frames WHERE video_path = ?", video_path, error);
 }
 
-gboolean db_delete_video_transcript(GtclipDb *db, const char *video_path, GError **error) {
+gboolean db_delete_video_transcript(GtklipDb *db, const char *video_path, GError **error) {
     if (!db_exec_path(db, "DELETE FROM transcript_segments WHERE video_path = ?", video_path, error)) {
         return FALSE;
     }
     return db_exec_path(db, "DELETE FROM transcript_state WHERE video_path = ?", video_path, error);
 }
 
-void gtclip_embedding_free(GtclipEmbedding *row) {
+void gtklip_embedding_free(GtklipEmbedding *row) {
     if (row == NULL) {
         return;
     }
@@ -190,7 +201,7 @@ void gtclip_embedding_free(GtclipEmbedding *row) {
     g_free(row);
 }
 
-GPtrArray *db_get_all_embeddings(GtclipDb *db, GError **error) {
+GPtrArray *db_get_all_embeddings(GtklipDb *db, GError **error) {
     sqlite3_stmt *stmt = NULL;
     const char *sql = "SELECT video_path, timestamp_seconds, embedding, thumbnail_path FROM frames";
     int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
@@ -207,16 +218,16 @@ GPtrArray *db_get_all_embeddings(GtclipDb *db, GError **error) {
         int nbytes = sqlite3_column_bytes(stmt, 2);
         if (video == NULL || thumb == NULL || blob == NULL || nbytes <= 0 ||
             (nbytes % (int)sizeof(float)) != 0) {
-            g_set_error(error, GTCLIP_ERROR, 1, "Fila de embedding inválida en la base");
+            g_set_error(error, GTKLIP_ERROR, 1, "Fila de embedding inválida en la base");
             sqlite3_finalize(stmt);
             for (guint i = 0; i < rows->len; i++) {
-                gtclip_embedding_free(rows->pdata[i]);
+                gtklip_embedding_free(rows->pdata[i]);
             }
             g_ptr_array_free(rows, TRUE);
             return NULL;
         }
 
-        GtclipEmbedding *row = g_new0(GtclipEmbedding, 1);
+        GtklipEmbedding *row = g_new0(GtklipEmbedding, 1);
         row->video_path = g_strdup(video);
         row->timestamp_seconds = sqlite3_column_double(stmt, 1);
         row->embedding_dim = nbytes / (int)sizeof(float);
@@ -229,7 +240,7 @@ GPtrArray *db_get_all_embeddings(GtclipDb *db, GError **error) {
     if (rc != SQLITE_DONE) {
         db_fail(db, rc, error);
         for (guint i = 0; i < rows->len; i++) {
-            gtclip_embedding_free(rows->pdata[i]);
+            gtklip_embedding_free(rows->pdata[i]);
         }
         g_ptr_array_free(rows, TRUE);
         return NULL;
@@ -237,7 +248,7 @@ GPtrArray *db_get_all_embeddings(GtclipDb *db, GError **error) {
     return rows;
 }
 
-int db_frame_count(GtclipDb *db) {
+int db_frame_count(GtklipDb *db) {
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2(db->db, "SELECT COUNT(*) FROM frames", -1, &stmt, NULL);
     if (rc != SQLITE_OK) {
@@ -251,7 +262,7 @@ int db_frame_count(GtclipDb *db) {
     return count;
 }
 
-gboolean db_meta_set(GtclipDb *db, const char *key, const char *value, GError **error) {
+gboolean db_meta_set(GtklipDb *db, const char *key, const char *value, GError **error) {
     sqlite3_stmt *stmt = NULL;
     const char *sql = "INSERT INTO meta (key, value) VALUES (?, ?) "
                       "ON CONFLICT(key) DO UPDATE SET value = excluded.value";
@@ -269,7 +280,7 @@ gboolean db_meta_set(GtclipDb *db, const char *key, const char *value, GError **
     return TRUE;
 }
 
-char *db_meta_get(GtclipDb *db, const char *key) {
+char *db_meta_get(GtklipDb *db, const char *key) {
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2(db->db, "SELECT value FROM meta WHERE key = ?", -1, &stmt, NULL);
     if (rc != SQLITE_OK) {
@@ -287,7 +298,7 @@ char *db_meta_get(GtclipDb *db, const char *key) {
     return value;
 }
 
-void gtclip_transcript_hit_free(GtclipTranscriptHit *hit) {
+void gtklip_transcript_hit_free(GtklipTranscriptHit *hit) {
     if (hit == NULL) {
         return;
     }
@@ -337,7 +348,7 @@ static char *fts_match_query(const char *query) {
     return g_string_free(out, FALSE);
 }
 
-gboolean db_insert_transcript(GtclipDb *db, const char *video_path, double t0_seconds, double t1_seconds,
+gboolean db_insert_transcript(GtklipDb *db, const char *video_path, double t0_seconds, double t1_seconds,
                               const char *text, const char *thumbnail_path, GError **error) {
     sqlite3_stmt *stmt = NULL;
     const char *sql = "INSERT INTO transcript_segments (video_path, t0_seconds, t1_seconds, text, thumbnail_path) "
@@ -363,7 +374,7 @@ gboolean db_insert_transcript(GtclipDb *db, const char *video_path, double t0_se
     return TRUE;
 }
 
-gboolean db_transcript_mark(GtclipDb *db, const char *video_path, const char *status, GError **error) {
+gboolean db_transcript_mark(GtklipDb *db, const char *video_path, const char *status, GError **error) {
     sqlite3_stmt *stmt = NULL;
     const char *sql = "INSERT INTO transcript_state (video_path, status) VALUES (?, ?) "
                       "ON CONFLICT(video_path) DO UPDATE SET status = excluded.status";
@@ -381,7 +392,7 @@ gboolean db_transcript_mark(GtclipDb *db, const char *video_path, const char *st
     return TRUE;
 }
 
-gboolean db_transcript_is_done(GtclipDb *db, const char *video_path) {
+gboolean db_transcript_is_done(GtklipDb *db, const char *video_path) {
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2(db->db, "SELECT 1 FROM transcript_state WHERE video_path = ?", -1, &stmt, NULL);
     if (rc != SQLITE_OK) {
@@ -393,7 +404,7 @@ gboolean db_transcript_is_done(GtclipDb *db, const char *video_path) {
     return done;
 }
 
-GPtrArray *db_videos_pending_transcript(GtclipDb *db, GError **error) {
+GPtrArray *db_videos_pending_transcript(GtklipDb *db, GError **error) {
     sqlite3_stmt *stmt = NULL;
     const char *sql = "SELECT DISTINCT video_path FROM frames "
                       "WHERE video_path NOT IN (SELECT video_path FROM transcript_state) "
@@ -419,7 +430,7 @@ GPtrArray *db_videos_pending_transcript(GtclipDb *db, GError **error) {
     return paths;
 }
 
-int db_transcript_pending_count(GtclipDb *db) {
+int db_transcript_pending_count(GtklipDb *db) {
     sqlite3_stmt *stmt = NULL;
     const char *sql = "SELECT COUNT(*) FROM (SELECT DISTINCT video_path FROM frames "
                       "WHERE video_path NOT IN (SELECT video_path FROM transcript_state))";
@@ -435,8 +446,8 @@ int db_transcript_pending_count(GtclipDb *db) {
     return count;
 }
 
-GPtrArray *db_search_transcripts(GtclipDb *db, const char *query, int limit, GError **error) {
-    GPtrArray *hits = g_ptr_array_new_with_free_func((GDestroyNotify)gtclip_transcript_hit_free);
+GPtrArray *db_search_transcripts(GtklipDb *db, const char *query, int limit, GError **error) {
+    GPtrArray *hits = g_ptr_array_new_with_free_func((GDestroyNotify)gtklip_transcript_hit_free);
     g_autofree char *match = fts_match_query(query);
     if (match == NULL) {
         return hits;
@@ -460,7 +471,7 @@ GPtrArray *db_search_transcripts(GtclipDb *db, const char *query, int limit, GEr
     sqlite3_bind_text(stmt, 1, match, -1, SQLITE_TRANSIENT);
     sqlite3_bind_int(stmt, 2, limit);
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
-        GtclipTranscriptHit *hit = g_new0(GtclipTranscriptHit, 1);
+        GtklipTranscriptHit *hit = g_new0(GtklipTranscriptHit, 1);
         const char *path = (const char *)sqlite3_column_text(stmt, 0);
         const char *text = (const char *)sqlite3_column_text(stmt, 3);
         const char *thumb = (const char *)sqlite3_column_text(stmt, 4);
@@ -479,4 +490,94 @@ GPtrArray *db_search_transcripts(GtclipDb *db, const char *query, int limit, GEr
         return NULL;
     }
     return hits;
+}
+
+int db_frame_count_for(GtklipDb *db, const char *video_path) {
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db->db, "SELECT COUNT(*) FROM frames WHERE video_path = ?", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return 0;
+    }
+    sqlite3_bind_text(stmt, 1, video_path, -1, SQLITE_TRANSIENT);
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        count = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
+gboolean db_video_id(GtklipDb *db, const char *video_path, GtklipVideoId *out, GError **error) {
+    out->present = FALSE;
+    out->size_bytes = 0;
+    out->mtime_seconds = 0;
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db->db, "SELECT size_bytes, mtime_seconds FROM videos WHERE video_path = ?", -1, &stmt,
+                                NULL);
+    if (rc != SQLITE_OK) {
+        return db_fail(db, rc, error);
+    }
+    sqlite3_bind_text(stmt, 1, video_path, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_step(stmt);
+    if (rc == SQLITE_ROW) {
+        out->present = TRUE;
+        out->size_bytes = (gint64)sqlite3_column_int64(stmt, 0);
+        out->mtime_seconds = (gint64)sqlite3_column_int64(stmt, 1);
+        rc = SQLITE_DONE;
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return db_fail(db, rc, error);
+    }
+    return TRUE;
+}
+
+gboolean db_video_remember(GtklipDb *db, const char *video_path, double duration_seconds, int width, int height,
+                           const char *video_codec, const char *creation_time, gint64 size_bytes, gint64 mtime_seconds,
+                           GError **error) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql = "INSERT INTO videos (video_path, duration_seconds, width, height, video_codec, creation_time, "
+                      "size_bytes, mtime_seconds) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                      "ON CONFLICT(video_path) DO UPDATE SET duration_seconds = excluded.duration_seconds, "
+                      "width = excluded.width, height = excluded.height, video_codec = excluded.video_codec, "
+                      "creation_time = excluded.creation_time, size_bytes = excluded.size_bytes, "
+                      "mtime_seconds = excluded.mtime_seconds";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return db_fail(db, rc, error);
+    }
+    sqlite3_bind_text(stmt, 1, video_path, -1, SQLITE_TRANSIENT);
+    if (duration_seconds >= 0.0) {
+        sqlite3_bind_double(stmt, 2, duration_seconds);
+    } else {
+        sqlite3_bind_null(stmt, 2);
+    }
+    if (width > 0) {
+        sqlite3_bind_int(stmt, 3, width);
+    } else {
+        sqlite3_bind_null(stmt, 3);
+    }
+    if (height > 0) {
+        sqlite3_bind_int(stmt, 4, height);
+    } else {
+        sqlite3_bind_null(stmt, 4);
+    }
+    if (video_codec != NULL) {
+        sqlite3_bind_text(stmt, 5, video_codec, -1, SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(stmt, 5);
+    }
+    if (creation_time != NULL) {
+        sqlite3_bind_text(stmt, 6, creation_time, -1, SQLITE_TRANSIENT);
+    } else {
+        sqlite3_bind_null(stmt, 6);
+    }
+    sqlite3_bind_int64(stmt, 7, (sqlite3_int64)size_bytes);
+    sqlite3_bind_int64(stmt, 8, (sqlite3_int64)mtime_seconds);
+    rc = sqlite3_step(stmt);
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        return db_fail(db, rc, error);
+    }
+    return TRUE;
 }

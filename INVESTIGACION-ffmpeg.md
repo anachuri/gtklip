@@ -1,8 +1,8 @@
-# Investigación: extensiones con ffmpeg para gtclip
+# Investigación: extensiones con ffmpeg para gtklip
 
 Documento de decisión. No elige qué implementar. Los datos de esta máquina se midieron el 19 de diciembre de 2026 con ffmpeg y ffprobe 5.1.9 (Debian 12), SQLite 3.40.1 y un Ryzen 5 5600G de 12 hilos, sin GPU usada para inferencia. Donde el número sale de otro lado, está citado. Donde no se pudo medir acá, está dicho.
 
-El índice actual no tiene tabla de videos. Solo `frames` (path, timestamp, embedding de 512 floats, thumbnail) y `meta`. El muestreo de hoy es un frame cada 2 segundos (`GTCLIP_FRAME_INTERVAL` 2.0, filtro `fps=0.5`).
+El índice actual no tiene tabla de videos. Solo `frames` (path, timestamp, embedding de 512 floats, thumbnail) y `meta`. El muestreo de hoy es un frame cada 2 segundos (`GTKLIP_FRAME_INTERVAL` 2.0, filtro `fps=0.5`).
 
 ## 1. Transcripción con whisper.cpp
 
@@ -24,7 +24,7 @@ El ejemplo del README de whisper.cpp es otro formato, el que acepta el binario `
 ffmpeg -i input.mp3 -ar 16000 -ac 1 -c:a pcm_s16le output.wav
 ```
 
-Ese WAV de 16 bits lo convierte a float el propio CLI. Si se llama la librería desde gtclip, el buffer tiene que ser float. Un WAV s16 también sirve si el programa lo escala a float dividiendo por 32768. No hace falta un decodificador de audio nuevo.
+Ese WAV de 16 bits lo convierte a float el propio CLI. Si se llama la librería desde gtklip, el buffer tiene que ser float. Un WAV s16 también sirve si el programa lo escala a float dividiendo por 32768. No hace falta un decodificador de audio nuevo.
 
 ### Modelos y CPU sin GPU
 
@@ -36,7 +36,7 @@ Tamaños publicados en el README de modelos de [ggml-org/whisper.cpp](https://gi
 | base / base.en | 142 MiB | ~388 MB |
 | small / small.en | 466 MiB | ~852 MB |
 
-Los `.en` solo transcriben inglés. gtclip busca en español, así que el candidato es el multilingüe (`tiny`, `base` o `small`), no `tiny.en`. Hay cuantizados más chicos en el mismo índice (`tiny-q5_1` 31 MiB, `base-q5_1` 57 MiB). No los corrí.
+Los `.en` solo transcriben inglés. gtklip busca en español, así que el candidato es el multilingüe (`tiny`, `base` o `small`), no `tiny.en`. Hay cuantizados más chicos en el mismo índice (`tiny-q5_1` 31 MiB, `base-q5_1` 57 MiB). No los corrí.
 
 No medí velocidad en este Ryzen 5 5600G. No instalé whisper.cpp. Lo que sí está publicado, en otras máquinas y solo como referencia:
 
@@ -49,7 +49,7 @@ Esas corridas no son esta notebook ni audio en español con ruido de un video. A
 
 No hace falta un wrapper C++ propio. `include/whisper.h` es una API C: envuelve el bloque en `extern "C"`, incluye `<stdbool.h>` y el ejemplo de uso del propio header es `whisper_init_from_file_with_params`, `whisper_full`, `whisper_full_n_segments`, `whisper_full_get_segment_text`, `whisper_free`.
 
-La implementación y los ejemplos (`cli.cpp`, la carga de audio con `std::vector`) son C++. Un `.c` de gtclip puede incluir el header y llamar esas funciones. El link tiene que arrastrar libwhisper, ggml y libstdc++. El header también incluye `ggml.h`. Un mismo `whisper_context` no se usa desde dos hilos a la vez; el header lo dice. Encaja con el hilo de indexado que ya existe, con la búsqueda en otro momento.
+La implementación y los ejemplos (`cli.cpp`, la carga de audio con `std::vector`) son C++. Un `.c` de gtklip puede incluir el header y llamar esas funciones. El link tiene que arrastrar libwhisper, ggml y libstdc++. El header también incluye `ggml.h`. Un mismo `whisper_context` no se usa desde dos hilos a la vez; el header lo dice. Encaja con el hilo de indexado que ya existe, con la búsqueda en otro momento.
 
 Flujo posible, sin escribirlo todavía: ffmpeg vuelca el PCM, se carga el modelo una vez por indexado, `whisper_full` sobre todo el audio del video, y se leen los segmentos. `whisper_full_parallel` parte el audio en bloques; el propio header advierte que la precisión puede empeorar en los bordes de cada bloque.
 
@@ -135,7 +135,7 @@ Generé en `/tmp` un mp4 de 60 s, 640×360, 30 fps, sin audio: 15 s de color roj
 | Muestreo | Frames |
 | --- | --- |
 | `fps=1` (1 por segundo) | 60 |
-| `fps=0.5` (lo que hace gtclip hoy) | 30 |
+| `fps=0.5` (lo que hace gtklip hoy) | 30 |
 | `select` con umbral 0.4, 0.3, 0.2 y 0.1 | 4 en los cuatro |
 | `scdet` umbral 10 con `sc_pass=1` | 4 |
 
@@ -227,7 +227,7 @@ La precisión sobre video es peor que sobre un documento escaneado, y hay medici
 
 - Tesseract está pensado para texto impreso y escaneado, en general a 300 dpi, tinta oscura sobre fondo claro. La [guía de calidad](https://tesseract-ocr.github.io/tessdoc/ImproveQuality.html) recomienda reescalar cuando la imagen está por debajo de eso, y avisa que un fondo irregular o invertido (Tesseract 4.x quiere texto oscuro sobre claro) baja el resultado.
 - En *A Study on the Accuracy of OCR Engines for Source Code Transcription from Programming Screencasts* (MSR 2020), sobre frames de screencasts de código, Tesseract quedó en una accuracy de 57 % por distancia de Levenshtein normalizada. Sobre screenshots, 60 %. Google Drive API, en el mismo estudio, 95 % y 94 %. Los frames de video salieron peor que las capturas quietas. [PDF](https://dl.acm.org/doi/pdf/10.1145/3379597.3387468).
-- stb-tester, midiendo texto de interfaz en pantalla y no un paper, describe el desajuste: fuente con antialias, color sobre color, compresión. En su corpus, escalar 3× bajó el error de 8,33 % a 1,24 %. Es otra colección, no frames de gtclip. [Nota](https://stb-tester.com/blog/2014/04/14/improving-ocr-accuracy).
+- stb-tester, midiendo texto de interfaz en pantalla y no un paper, describe el desajuste: fuente con antialias, color sobre color, compresión. En su corpus, escalar 3× bajó el error de 8,33 % a 1,24 %. Es otra colección, no frames de gtklip. [Nota](https://stb-tester.com/blog/2014/04/14/improving-ocr-accuracy).
 - Un paper de 2024 sobre código en videos de programación dice que Tesseract cae cuando baja la resolución, con el peor tramo en 360p, y que otros motores aguantan mejor el ruido. No copié las cifras de sus tablas. [MDPI](https://www.mdpi.com/2227-7390/12/7/1036).
 
 No corrí Tesseract sobre un frame de este proyecto. Para slides nítidas a 1080p, con texto oscuro y grande, puede alcanzar para una búsqueda literal. Para código chico, subtítulos comprimidos o texto sobre una imagen, el estudio de screencasts es la evidencia de que va a equivocar una fracción grande de los caracteres. Eso ensucia un FTS: una búsqueda de una palabra que el OCR partió no da hit.

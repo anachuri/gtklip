@@ -1,6 +1,6 @@
-# gtclip
+# gtklip
 
-App de escritorio para indexar videos y audios locales y buscar escenas con una descripción en texto. De cada video extrae un frame cada 2 segundos, lo convierte en un embedding CLIP (ViT-B/32) y, al buscar, compara esa frase contra todos los frames guardados. La frase puede estar en español u otros idiomas: el encoder de texto es multilingüe y vive en el mismo espacio de 512 dimensiones que la visión. El audio, de un video o de una grabación, se transcribe con Whisper y se busca por las palabras dichas.
+App de escritorio para indexar videos y audios locales y buscar escenas con una descripción en texto. De cada video guarda el primer frame, uno en cada corte de escena y otro si pasaron 2 segundos desde el último. Cada uno se convierte en un embedding CLIP (ViT-B/32) y, al buscar, se compara esa frase contra todos los frames guardados. La frase puede estar en español u otros idiomas: el encoder de texto es multilingüe y vive en el mismo espacio de 512 dimensiones que la visión. El audio, de un video o de una grabación, se transcribe con Whisper y se busca por las palabras dichas.
 
 La interfaz es GTK 4. La inferencia corre con ONNX Runtime en C. No se entrena nada.
 
@@ -51,7 +51,7 @@ El script no vuelve a bajar un archivo si el tamaño coincide con el publicado. 
 ```sh
 meson setup build
 meson compile -C build
-./build/gtclip
+./build/gtklip
 ```
 
 Para indexar más rápido:
@@ -61,15 +61,15 @@ meson setup build --buildtype=release
 meson compile -C build
 ```
 
-Los modelos se buscan en este orden: `$GTCLIP_MODEL_DIR`, `./models`, y `../models` respecto del ejecutable (sirve cuando se corre `./build/gtclip`).
+Los modelos se buscan en este orden: `$GTKLIP_MODEL_DIR`, `./models`, y `../models` respecto del ejecutable (sirve cuando se corre `./build/gtklip`).
 
-La base queda en `$XDG_DATA_HOME/gtclip/index.sqlite` (normalmente `~/.local/share/gtclip/`). Los JPEG de los frames van a `$XDG_CACHE_HOME/gtclip/frames/`. Se pueden pisar con `GTCLIP_DB` y `GTCLIP_CACHE`.
+La base queda en `$XDG_DATA_HOME/gtklip/index.sqlite` (normalmente `~/.local/share/gtklip/`). Los JPEG de los frames van a `$XDG_CACHE_HOME/gtklip/frames/`. Se pueden pisar con `GTKLIP_DB` y `GTKLIP_CACHE`.
 
 ## Uso
 
 1. **Seleccionar archivos**, debajo del título. El selector acepta varios archivos: videos `.mp4`, `.mkv`, `.webm` y audios `.mp3`, `.wav`, `.flac`, `.ogg`, `.opus`, `.m4a`, `.aac`, `.wma`. El botón no está en la barra de título, así los controles de la ventana quedan libres en Windows.
-2. Al cerrar el selector se elige **Solo frames**, **Solo texto** o **Frames y texto**. Los frames son la visión de los videos. El texto es la transcripción con Whisper, también de una grabación de varias horas. Un audio no tiene frames: si se pide solo frames, se avisa y no se indexa.
-3. Frames y texto se guardan por separado. Elegir los dos corre primero la visión y después el audio de esa misma lista. El resto del índice queda.
+2. Al cerrar el selector se elige **Solo frames**, **Solo texto** o **Frames y texto**. El diálogo dice cuándo conviene cada una: frames para buscar por la imagen, texto para palabras dichas (incluso una grabación de horas) y las dos cuando importan la escena y lo que se escucha. Un audio no tiene frames: si se pide solo frames, se avisa y no se indexa. Mientras ffmpeg extrae los JPEG o convierte el audio, y durante el primer tramo de Whisper, la barra pulsa: esos pasos no tienen un porcentaje. Al calcular cada embedding, o al terminar un tramo de 10 minutos, pasa a un avance concreto.
+3. Frames y texto se guardan por separado. Elegir los dos corre primero la visión y después el audio de esa misma lista. El resto del índice queda. Si el archivo ya está guardado y no cambió su tamaño ni su fecha, no se vuelve a calcular. Si cambió, se rehace solo ese archivo.
 4. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca.
 5. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el archivo en ese timestamp.
 
@@ -77,9 +77,25 @@ Está pensado para una selección chica, del orden de 5 a 20 videos de unos minu
 
 ## Base de datos
 
-El archivo es `$XDG_DATA_HOME/gtclip/index.sqlite`. No hay una tabla de videos: un archivo se identifica por su ruta absoluta, repetida en cada fila. Visión y audio no comparten el corte de tiempo. Un frame cada 2 segundos no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
+El archivo es `$XDG_DATA_HOME/gtklip/index.sqlite`. No hay una tabla de videos: un archivo se identifica por su ruta absoluta, repetida en cada fila. Visión y audio no comparten el corte de tiempo. Un frame cada 2 segundos no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
 
-**Solo frames** borra y vuelve a calcular las filas de `frames` de los videos elegidos. **Solo texto** reemplaza `transcript_segments` y `transcript_state` de esos archivos y no toca `frames`. Una grabación larga se transcribe de a 10 minutos para no cargar todo el audio en memoria.
+**Solo frames** borra y vuelve a calcular las filas de `frames` de los videos elegidos, salvo que `videos` diga que ese archivo no cambió. **Solo texto** hace lo mismo con la transcripción. Una grabación larga se transcribe de a 10 minutos para no cargar todo el audio en memoria.
+
+### `videos`
+
+Un archivo, de video o de audio. La fila guarda lo que ffprobe puede leer y la identidad del archivo en disco. `size_bytes` y `mtime_seconds` son los que deciden si hace falta reindexar. La duración y el códec no alcanzan para eso: un archivo reemplazado puede durar lo mismo.
+
+| Columna | Tipo | Contenido |
+| --- | --- | --- |
+| `video_path` | TEXT PK | Ruta absoluta |
+| `duration_seconds` | REAL | Duración. NULL si ffprobe no la trae |
+| `width`, `height` | INTEGER | Tamaño del video. NULL en un audio |
+| `video_codec` | TEXT | Códec de video, por ejemplo `h264`. NULL en un audio |
+| `creation_time` | TEXT | Fecha del contenedor, si la tiene |
+| `size_bytes` | INTEGER | Tamaño del archivo |
+| `mtime_seconds` | INTEGER | Fecha de modificación, en segundos |
+
+Un archivo indexado antes de esta tabla no tiene fila. La próxima vez que se elige se anota la identidad y no se rehacen los frames ni el texto que ya estaban. A partir de ahí, un tamaño o una fecha distintos vuelven a generar ese archivo.
 
 ### `frames`
 
@@ -89,9 +105,9 @@ Un frame de visión.
 | --- | --- | --- |
 | `id` | INTEGER PK | Autoincremental |
 | `video_path` | TEXT | Ruta absoluta del video |
-| `timestamp_seconds` | REAL | Segundo del frame. El primero es 0 y el paso es 2 |
+| `timestamp_seconds` | REAL | Segundo del frame. El primero es 0. Después hay uno en cada corte y, como máximo, cada 2 segundos |
 | `embedding` | BLOB | 512 float32, ya normalizados L2 |
-| `thumbnail_path` | TEXT | JPEG en `$XDG_CACHE_HOME/gtclip/frames/` |
+| `thumbnail_path` | TEXT | JPEG en `$XDG_CACHE_HOME/gtklip/frames/` |
 
 Al buscar por imagen se leen todas las filas, se compara el coseno contra el embedding de la frase y se ordena de mayor a menor.
 
@@ -115,7 +131,7 @@ Un fragmento de lo que Whisper escuchó. El inicio y el fin los pone el modelo, 
 | `t0_seconds` | REAL | Inicio del fragmento |
 | `t1_seconds` | REAL | Fin del fragmento |
 | `text` | TEXT | Lo dicho, sin el espacio inicial que deja Whisper |
-| `thumbnail_path` | TEXT | JPEG del frame en `t0`, en `$XDG_CACHE_HOME/gtclip/transcripts/`. NULL si ffmpeg no pudo sacarlo |
+| `thumbnail_path` | TEXT | JPEG del frame en `t0`, en `$XDG_CACHE_HOME/gtklip/transcripts/`. NULL si ffmpeg no pudo sacarlo |
 
 Cada video se escribe en una transacción. Si falla, se hace rollback y no queda a medias.
 
@@ -153,7 +169,7 @@ meson test -C build
 - El tema claro u oscuro sale de la preferencia del sistema (`org.freedesktop.appearance` `color-scheme`). Si el portal no está, se lee `org.gnome.desktop.interface` `color-scheme`. Sin preferencia, un tema cuyo nombre termina en `-dark` deja la ventana oscura.
 - La grilla es un `GtkFlowBox` de botones. Un click alcanza para abrir el video; `GtkGridView` pedía un modelo de lista para el mismo resultado.
 - El indexado y la búsqueda corren en un hilo. La ventana solo pinta estado y resultados.
-- Los frames salen con `ffmpeg`: `fps=0.5`, escala para cubrir 224×224 y recorte central. Es el preproceso de CLIP (lado corto 224 y center crop), no un letterbox.
+- Los frames salen con `ffmpeg`: el primero, cada corte (`scene` mayor que 0.3) y uno nuevo si ya pasaron 2 segundos. La imagen se escala para cubrir 224×224 y se recorta al centro. Es el preproceso de CLIP (lado corto 224 y center crop), no un letterbox. Un video ya indexado conserva el muestreo viejo hasta que se vuelven a generar sus frames.
 - El texto se tokeniza con WordPiece de BERT, en C, leyendo `mclip-vocab.txt`. No hay otra librería. Respeta mayúsculas y acentos (`do_lower_case` está en falso). La secuencia es `[CLS] … [SEP]`, como máximo 128 tokens, y el padding no entra en el promedio.
 - La consulta se manda tal cual. Este modelo se entrenó con texto plano, no con el prefijo inglés "a photo of".
 - El BPE de CLIP sigue en el repo para el test `tokenizer`. La búsqueda no lo usa.

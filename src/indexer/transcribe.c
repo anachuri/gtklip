@@ -1,6 +1,7 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "indexer/transcribe.h"
 
+#include "indexer/media_info.h"
 #include "inference/whisper_rt.h"
 
 #include <glib/gstdio.h>
@@ -31,9 +32,9 @@ static char *thumb_dir_for(const char *cache_dir, const char *video_path) {
 }
 
 /* Ten minutes of 16 kHz audio, with five seconds repeated so a word is not cut in half. */
-#define GTCLIP_PCM_RATE 16000
-#define GTCLIP_CHUNK_SAMPLES ((gint64)GTCLIP_PCM_RATE * 600)
-#define GTCLIP_OVERLAP_SAMPLES ((gint64)GTCLIP_PCM_RATE * 5)
+#define GTKLIP_PCM_RATE 16000
+#define GTKLIP_CHUNK_SAMPLES ((gint64)GTKLIP_PCM_RATE * 600)
+#define GTKLIP_OVERLAP_SAMPLES ((gint64)GTKLIP_PCM_RATE * 5)
 
 static void whisper_segment_free(gpointer data) {
     WhisperSegment *segment = data;
@@ -83,14 +84,14 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
         if (cancelled(request)) {
             g_object_unref(input);
             g_ptr_array_free(all, TRUE);
-            g_set_error(error, GTCLIP_ERROR, 1, "Transcripción cancelada");
+            g_set_error(error, GTKLIP_ERROR, 1, "Transcripción cancelada");
             return FALSE;
         }
-        gint64 start = cursor == 0 ? 0 : cursor - GTCLIP_OVERLAP_SAMPLES;
+        gint64 start = cursor == 0 ? 0 : cursor - GTKLIP_OVERLAP_SAMPLES;
         if (start < 0) {
             start = 0;
         }
-        gint64 count = cursor + GTCLIP_CHUNK_SAMPLES - start;
+        gint64 count = cursor + GTKLIP_CHUNK_SAMPLES - start;
         if (start + count > n_samples) {
             count = n_samples - start;
         }
@@ -114,9 +115,12 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
             if (local != NULL) {
                 g_propagate_error(error, local);
             } else {
-                g_set_error(error, GTCLIP_ERROR, 1, "El audio quedó incompleto al leerlo");
+                g_set_error(error, GTKLIP_ERROR, 1, "El audio quedó incompleto al leerlo");
             }
             return FALSE;
+        }
+        if (cursor == 0) {
+            report(request, "Transcribiendo audio…", -1.0);
         }
         GPtrArray *part = NULL;
         gboolean spoke = whisper_rt_transcribe(model, buffer, (int)count, &part, request->cancellable, &local);
@@ -130,8 +134,8 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
             g_propagate_error(error, local);
             return FALSE;
         }
-        double origin = (double)start / (double)GTCLIP_PCM_RATE;
-        double keep_from = (double)cursor / (double)GTCLIP_PCM_RATE;
+        double origin = (double)start / (double)GTKLIP_PCM_RATE;
+        double keep_from = (double)cursor / (double)GTKLIP_PCM_RATE;
         for (guint s = 0; s < part->len; s++) {
             WhisperSegment *segment = part->pdata[s];
             double t0 = origin + segment->t0_seconds;
@@ -145,7 +149,7 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
             g_ptr_array_add(all, copy);
         }
         g_ptr_array_free(part, TRUE);
-        cursor += GTCLIP_CHUNK_SAMPLES;
+        cursor += GTKLIP_CHUNK_SAMPLES;
         double along = (double)cursor / (double)n_samples;
         if (along > 1.0) {
             along = 1.0;
@@ -173,12 +177,12 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
     g_autofree char *model_path = g_build_filename(request->models_dir, "ggml-base.bin", NULL);
     if (!g_file_test(model_path, G_FILE_TEST_IS_REGULAR)) {
         request->model_missing = TRUE;
-        g_set_error(error, GTCLIP_ERROR, 1,
+        g_set_error(error, GTKLIP_ERROR, 1,
                     "Falta models/ggml-base.bin. Ejecutá scripts/fetch-deps.sh y después Transcribir audio.");
         return FALSE;
     }
 
-    report(request, "Cargando modelo de voz…", 0.02);
+    report(request, "Cargando modelo de voz…", -1.0);
     WhisperRt *model = whisper_rt_open(model_path, error);
     if (model == NULL) {
         return FALSE;
@@ -189,18 +193,53 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
     for (guint v = 0; v < total; v++) {
         if (cancelled(request)) {
             whisper_rt_close(model);
-            g_set_error(error, GTCLIP_ERROR, 1, "Transcripción cancelada");
+            g_set_error(error, GTKLIP_ERROR, 1, "Transcripción cancelada");
             return FALSE;
         }
         const char *video = videos->pdata[v];
         g_autofree char *base = g_path_get_basename(video);
+        GtklipMediaInfo info;
+        GError *info_error = NULL;
+        if (!gtklip_media_info_read(video, &info, &info_error)) {
+            if (first_error == NULL) {
+                first_error = g_strdup(info_error->message);
+            }
+            g_clear_error(&info_error);
+            request->videos_failed++;
+            continue;
+        }
+        GtklipVideoId stored;
+        if (!db_video_id(request->db, video, &stored, &info_error)) {
+            gtklip_media_info_clear(&info);
+            g_propagate_error(error, info_error);
+            whisper_rt_close(model);
+            return FALSE;
+        }
+        gboolean same = stored.present && stored.size_bytes == info.size_bytes &&
+                        stored.mtime_seconds == info.mtime_seconds;
+        if (db_transcript_is_done(request->db, video) && (!stored.present || same)) {
+            if (!stored.present &&
+                !db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                                   info.creation_time, info.size_bytes, info.mtime_seconds, &info_error)) {
+                gtklip_media_info_clear(&info);
+                g_propagate_error(error, info_error);
+                whisper_rt_close(model);
+                return FALSE;
+            }
+            gtklip_media_info_clear(&info);
+            g_autofree char *kept = g_strdup_printf("Audio sin cambios (%u/%u): %s", v + 1, total, base);
+            report(request, kept, (double)(v + 1) / (double)total);
+            request->videos_ok++;
+            continue;
+        }
         g_autofree char *status = g_strdup_printf("Transcribiendo (%u/%u): %s", v + 1, total, base);
-        report(request, status, (double)v / (double)total);
+        report(request, status, -1.0);
 
         g_autofree char *pcm_path = pcm_path_for(request->cache_dir, video);
         gint64 n_samples = 0;
         GError *local = NULL;
         if (!extract_pcm_file(video, pcm_path, &n_samples, &local)) {
+            gtklip_media_info_clear(&info);
             if (first_error == NULL) {
                 first_error = g_strdup(local->message);
             }
@@ -211,12 +250,16 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
         if (n_samples < 8000) {
             g_unlink(pcm_path);
             if (!db_begin(request->db, &local) || !db_delete_video_transcript(request->db, video, &local) ||
-                !db_transcript_mark(request->db, video, "no-audio", &local) || !db_commit(request->db, &local)) {
+                !db_transcript_mark(request->db, video, "no-audio", &local) || !db_commit(request->db, &local) ||
+                !db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                                   info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
+                gtklip_media_info_clear(&info);
                 db_rollback(request->db, NULL);
                 g_propagate_error(error, local);
                 whisper_rt_close(model);
                 return FALSE;
             }
+            gtklip_media_info_clear(&info);
             request->videos_ok++;
             continue;
         }
@@ -226,6 +269,7 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
         if (!transcribe_pcm_chunks(model, request, pcm_path, n_samples, fraction_base, 1.0 / (double)total, &segments,
                                    &local)) {
             g_unlink(pcm_path);
+            gtklip_media_info_clear(&info);
             if (segments != NULL) {
                 g_ptr_array_free(segments, TRUE);
             }
@@ -246,13 +290,14 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
         g_autofree char *thumb_dir = thumb_dir_for(request->cache_dir, video);
         g_mkdir_with_parents(thumb_dir, 0700);
         if (!db_begin(request->db, &local) || !db_delete_video_transcript(request->db, video, &local)) {
+            gtklip_media_info_clear(&info);
             db_rollback(request->db, NULL);
             g_ptr_array_free(segments, TRUE);
             g_propagate_error(error, local);
             whisper_rt_close(model);
             return FALSE;
         }
-        gboolean stored = TRUE;
+        gboolean stored_ok = TRUE;
         for (guint s = 0; s < segments->len; s++) {
             WhisperSegment *segment = segments->pdata[s];
             g_autofree char *jpg = g_strdup_printf("%s/%06u.jpg", thumb_dir, s + 1);
@@ -262,13 +307,16 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
             }
             if (!db_insert_transcript(request->db, video, segment->t0_seconds, segment->t1_seconds, segment->text,
                                       thumb, &local)) {
-                stored = FALSE;
+                stored_ok = FALSE;
                 break;
             }
             request->segments++;
         }
         g_ptr_array_free(segments, TRUE);
-        if (!stored || !db_transcript_mark(request->db, video, "ok", &local) || !db_commit(request->db, &local)) {
+        if (!stored_ok || !db_transcript_mark(request->db, video, "ok", &local) || !db_commit(request->db, &local) ||
+            !db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                               info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
+            gtklip_media_info_clear(&info);
             db_rollback(request->db, NULL);
             if (first_error == NULL && local != NULL) {
                 first_error = g_strdup(local->message);
@@ -277,12 +325,13 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
             request->videos_failed++;
             continue;
         }
+        gtklip_media_info_clear(&info);
         request->videos_ok++;
     }
 
     whisper_rt_close(model);
     if (request->videos_ok == 0 && request->videos_failed > 0) {
-        g_set_error(error, GTCLIP_ERROR, 1, "No se pudo transcribir ningún archivo. %s",
+        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo transcribir ningún archivo. %s",
                     first_error != NULL ? first_error : "");
         return FALSE;
     }
@@ -320,7 +369,7 @@ gboolean transcribe_videos(TranscribeRequest *request, GPtrArray *videos, GError
     request->segments = 0;
     request->model_missing = FALSE;
     if (videos == NULL || videos->len == 0) {
-        g_set_error(error, GTCLIP_ERROR, 1, "No elegiste archivos para transcribir.");
+        g_set_error(error, GTKLIP_ERROR, 1, "No elegiste archivos para transcribir.");
         return FALSE;
     }
     return transcribe_list(request, videos, error);

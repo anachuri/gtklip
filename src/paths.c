@@ -1,4 +1,4 @@
-#define G_LOG_DOMAIN "gtclip"
+#define G_LOG_DOMAIN "gtklip"
 #include "paths.h"
 
 #include "common.h"
@@ -11,8 +11,8 @@ static gboolean dir_has_vision_model(const char *dir) {
     return g_file_test(path, G_FILE_TEST_IS_REGULAR);
 }
 
-char *gtclip_models_dir(void) {
-    const char *env = g_getenv("GTCLIP_MODEL_DIR");
+char *gtklip_models_dir(void) {
+    const char *env = g_getenv("GTKLIP_MODEL_DIR");
     if (dir_has_vision_model(env)) {
         return g_strdup(env);
     }
@@ -38,18 +38,18 @@ char *gtclip_models_dir(void) {
     return NULL;
 }
 
-char *gtclip_db_path(void) {
-    const char *env = g_getenv("GTCLIP_DB");
+char *gtklip_db_path(void) {
+    const char *env = g_getenv("GTKLIP_DB");
     if (env != NULL && env[0] != '\0') {
         return g_strdup(env);
     }
-    return g_build_filename(g_get_user_data_dir(), "gtclip", "index.sqlite", NULL);
+    return g_build_filename(g_get_user_data_dir(), "gtklip", "index.sqlite", NULL);
 }
 
-char *gtclip_cache_dir(void) {
-    const char *env = g_getenv("GTCLIP_CACHE");
+char *gtklip_cache_dir(void) {
+    const char *env = g_getenv("GTKLIP_CACHE");
     if (env != NULL && env[0] != '\0') {
         return g_strdup(env);
     }
-    return g_build_filename(g_get_user_cache_dir(), "gtclip", NULL);
+    return g_build_filename(g_get_user_cache_dir(), "gtklip", NULL);
 }

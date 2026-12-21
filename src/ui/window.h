@@ -2,4 +2,4 @@
 
 #include <gtk/gtk.h>
 
-GtkWidget *gtclip_window_new(GtkApplication *app);
+GtkWidget *gtklip_window_new(GtkApplication *app);

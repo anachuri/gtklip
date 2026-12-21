@@ -5,7 +5,7 @@
 #include "indexer/pipeline.h"
 
 typedef struct {
-    GtclipDb *db;
+    GtklipDb *db;
     const char *models_dir;
     const char *cache_dir;
     GCancellable *cancellable;
