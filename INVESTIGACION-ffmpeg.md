@@ -72,7 +72,7 @@ No hay tabla de videos. Conviene no meter el texto dentro de `frames`. Propuesta
 ```sql
 CREATE TABLE transcript_segments (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    video_path    TEXT NOT NULL,
+    file_path    TEXT NOT NULL,
     t0_seconds    REAL NOT NULL,
     t1_seconds    REAL NOT NULL,
     text          TEXT NOT NULL
@@ -167,11 +167,11 @@ ffprobe -v error -of default=noprint_wrappers=1 \
   VIDEO
 ```
 
-No existe una tabla de videos donde agregar columnas. `frames.video_path` es la única referencia. Una tabla nueva evita repetir la metadata en cada frame:
+No existe una tabla de videos donde agregar columnas. `frames.file_path` es la única referencia. Una tabla nueva evita repetir la metadata en cada frame:
 
 ```sql
 CREATE TABLE videos (
-    video_path        TEXT PRIMARY KEY,
+    file_path        TEXT PRIMARY KEY,
     duration_seconds  REAL,
     width             INTEGER,
     height            INTEGER,

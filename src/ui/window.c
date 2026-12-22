@@ -91,22 +91,22 @@ static void open_video(AppState *state, const SearchHit *hit) {
     gboolean opened = FALSE;
 
     if (g_find_program_in_path("mpv") != NULL) {
-        char *argv[] = {"mpv", "--start", start, hit->video_path, NULL};
+        char *argv[] = {"mpv", "--start", start, hit->file_path, NULL};
         opened = try_spawn(argv, &error);
     }
     if (!opened && g_find_program_in_path("vlc") != NULL) {
         g_clear_error(&error);
-        char *argv[] = {"vlc", "--start-time", start, hit->video_path, NULL};
+        char *argv[] = {"vlc", "--start-time", start, hit->file_path, NULL};
         opened = try_spawn(argv, &error);
     }
     if (!opened) {
         g_clear_error(&error);
-        char *argv[] = {"xdg-open", hit->video_path, NULL};
+        char *argv[] = {"xdg-open", hit->file_path, NULL};
         opened = try_spawn(argv, &error);
     }
 
     g_autofree char *ts = format_timestamp(hit->timestamp_seconds);
-    g_autofree char *base = g_path_get_basename(hit->video_path);
+    g_autofree char *base = g_path_get_basename(hit->file_path);
     if (opened) {
         g_autofree char *message = g_strdup_printf("Abriendo %s en %s", base, ts);
         set_status(state, message);
@@ -138,16 +138,16 @@ static void show_hits(AppState *state, GPtrArray *hits) {
 
     for (guint i = 0; i < hits->len; i++) {
         SearchHit *hit = hits->pdata[i];
-        g_autofree char *base = g_path_get_basename(hit->video_path);
+        g_autofree char *base = g_path_get_basename(hit->file_path);
         g_autofree char *ts = format_timestamp(hit->timestamp_seconds);
         g_autofree char *caption = NULL;
         g_autofree char *tip = NULL;
         if (hit->quote != NULL) {
             caption = g_strdup_printf("%s\n%s  ·  audio", hit->quote, ts);
-            tip = g_strdup_printf("%s\n%s\n%s", hit->video_path, ts, hit->quote);
+            tip = g_strdup_printf("%s\n%s\n%s", hit->file_path, ts, hit->quote);
         } else {
             caption = g_strdup_printf("%s\n%s  ·  %.3f", base, ts, hit->score);
-            tip = g_strdup_printf("%s\n%s\nsimilitud %.3f", hit->video_path, ts, hit->score);
+            tip = g_strdup_printf("%s\n%s\nsimilitud %.3f", hit->file_path, ts, hit->score);
         }
 
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
@@ -231,7 +231,7 @@ static gboolean suffix_is(const char *path, const char *ext) {
     return g_ascii_strcasecmp(base + name_len - ext_len, ext) == 0;
 }
 
-static gboolean is_video_path(const char *path) {
+static gboolean is_file_path(const char *path) {
     return suffix_is(path, ".mp4") || suffix_is(path, ".mkv") || suffix_is(path, ".webm");
 }
 
@@ -256,7 +256,7 @@ static gpointer process_selected_thread(gpointer data) {
     GPtrArray *picked = state->picked;
     state->picked = NULL;
     int job = state->job;
-    GPtrArray *videos = paths_matching(picked, is_video_path);
+    GPtrArray *videos = paths_matching(picked, is_file_path);
     GError *error = NULL;
     gboolean ok = TRUE;
     gboolean indexed = FALSE;
@@ -569,7 +569,7 @@ static void on_videos_response(GtkNativeDialog *dialog, int response, gpointer u
             GFile *file = g_list_model_get_item(files, i);
             char *path = g_file_get_path(file);
             g_object_unref(file);
-            if (path == NULL || (!is_video_path(path) && !is_audio_path(path)) || g_hash_table_contains(seen, path)) {
+            if (path == NULL || (!is_file_path(path) && !is_audio_path(path)) || g_hash_table_contains(seen, path)) {
                 g_free(path);
                 continue;
             }

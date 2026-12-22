@@ -8,8 +8,8 @@ char *gtklip_db_path(void);
 char *gtklip_cache_dir(void);
 
 /* Cache entries for one source file. The leaf is the hash of the absolute path plus the basename. */
-char *gtklip_frame_cache_dir(const char *cache_dir, const char *video_path);
-char *gtklip_transcript_cache_dir(const char *cache_dir, const char *video_path);
-char *gtklip_pcm_cache_path(const char *cache_dir, const char *video_path);
+char *gtklip_frame_cache_dir(const char *cache_dir, const char *file_path);
+char *gtklip_transcript_cache_dir(const char *cache_dir, const char *file_path);
+char *gtklip_pcm_cache_path(const char *cache_dir, const char *file_path);
 /* Removes that file's frame JPEGs, transcript JPEGs and PCM. Missing entries are left alone. */
-void gtklip_cache_forget_video(const char *cache_dir, const char *video_path);
+void gtklip_cache_forget_file(const char *cache_dir, const char *file_path);

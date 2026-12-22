@@ -7,7 +7,7 @@ void search_hit_free(SearchHit *hit) {
     if (hit == NULL) {
         return;
     }
-    g_free(hit->video_path);
+    g_free(hit->file_path);
     g_free(hit->thumbnail_path);
     g_free(hit->quote);
     g_free(hit);
@@ -56,7 +56,7 @@ GPtrArray *search_query(MclipText *text, GtklipDb *db, const char *query, int li
             return NULL;
         }
         SearchHit *hit = g_new0(SearchHit, 1);
-        hit->video_path = g_strdup(row->video_path);
+        hit->file_path = g_strdup(row->file_path);
         hit->timestamp_seconds = row->timestamp_seconds;
         hit->thumbnail_path = g_strdup(row->thumbnail_path);
         hit->score = cosine_similarity(query_embed, row->embedding, GTKLIP_EMBED_DIM);
@@ -92,7 +92,7 @@ GPtrArray *search_all(MclipText *text, GtklipDb *db, const char *query, int limi
     for (guint i = 0; i < said->len; i++) {
         GtklipTranscriptHit *row = said->pdata[i];
         SearchHit *hit = g_new0(SearchHit, 1);
-        hit->video_path = g_strdup(row->video_path);
+        hit->file_path = g_strdup(row->file_path);
         hit->timestamp_seconds = row->t0_seconds;
         hit->thumbnail_path = g_strdup(row->thumbnail_path);
         hit->quote = g_strdup(row->text);

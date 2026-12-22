@@ -71,23 +71,23 @@ La base queda en `$XDG_DATA_HOME/gtklip/index.sqlite` (normalmente `~/.local/sha
 2. Al cerrar el selector se elige **Solo frames**, **Solo texto** o **Frames y texto**. El diálogo dice cuándo conviene cada una: frames para buscar por la imagen, texto para palabras dichas (incluso una grabación de horas) y las dos cuando importan la escena y lo que se escucha. Un audio no tiene frames: si se pide solo frames, se avisa y no se indexa. Mientras ffmpeg extrae los JPEG o convierte el audio, y durante el primer tramo de Whisper, la barra pulsa: esos pasos no tienen un porcentaje. Al calcular cada embedding, o al terminar un tramo de 10 minutos, pasa a un avance concreto.
 3. Frames y texto se guardan por separado. Elegir los dos corre primero la visión y después el audio de esa misma lista. El resto del índice queda. Si el archivo ya está guardado y no cambió su tamaño ni su fecha, no se vuelve a calcular. Si cambió, se rehace solo ese archivo.
 4. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca.
-5. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el archivo en ese timestamp. Antes de armar esa lista, cada ruta del índice se mira en disco. Si el archivo ya no está, se borran sus frames, su transcripción, su fila de `videos` y los JPEG de la caché. Un archivo que sigue ahí no se toca, y la lista sigue teniendo como máximo 48 resultados.
+5. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. El click abre el archivo en ese timestamp. Antes de armar esa lista, cada ruta de `files` se mira en disco. Si el archivo ya no está, se borran sus frames, su transcripción, esa fila y los JPEG de la caché. Un archivo que sigue ahí no se toca, y la lista sigue teniendo como máximo 48 resultados.
 
 Está pensado para una selección chica, del orden de 5 a 20 videos de unos minutos, o para grabaciones largas transcritas de a un archivo. En CPU, ViT-B/32 tarda una fracción de segundo por frame. Una hora de audio con el modelo `base` lleva unos minutos.
 
 ## Base de datos
 
-El archivo es `$XDG_DATA_HOME/gtklip/index.sqlite`. Un archivo se identifica por su ruta absoluta. La tabla `videos` guarda la identidad de esa ruta; frames y transcripción repiten la misma ruta en cada fila. Visión y audio no comparten el corte de tiempo. Un frame no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
+El archivo es `$XDG_DATA_HOME/gtklip/index.sqlite`. Un archivo se identifica por su ruta absoluta. La tabla `files` tiene una fila por video o audio indexado; frames y transcripción repiten esa ruta en cada fila. La fila de `files` se escribe en la misma transacción que los frames o que el texto, antes de esas filas. Visión y audio no comparten el corte de tiempo. Un frame no guarda el texto dicho en ese intervalo, y un fragmento de Whisper no apunta a una fila de `frames`.
 
-**Solo frames** borra y vuelve a calcular las filas de `frames` de los videos elegidos, salvo que `videos` diga que ese archivo no cambió. **Solo texto** hace lo mismo con la transcripción. Una grabación larga se transcribe de a 10 minutos para no cargar todo el audio en memoria.
+**Solo frames** borra y vuelve a calcular las filas de `frames` de los archivos elegidos, salvo que `files` diga que ese archivo no cambió. **Solo texto** hace lo mismo con la transcripción. Una grabación larga se transcribe de a 10 minutos para no cargar todo el audio en memoria.
 
-### `videos`
+### `files`
 
-Un archivo, de video o de audio. La fila guarda lo que ffprobe puede leer y la identidad del archivo en disco. `size_bytes` y `mtime_seconds` son los que deciden si hace falta reindexar. La duración y el códec no alcanzan para eso: un archivo reemplazado puede durar lo mismo.
+Un archivo, de video o de audio. El audio no se copia: el mp3 o el wav sigue en la carpeta elegida, y aquí queda su ruta. La fila guarda lo que ffprobe puede leer y la identidad del archivo en disco. `size_bytes` y `mtime_seconds` son los que deciden si hace falta reindexar. La duración y el códec no alcanzan para eso: un archivo reemplazado puede durar lo mismo.
 
 | Columna | Tipo | Contenido |
 | --- | --- | --- |
-| `video_path` | TEXT PK | Ruta absoluta |
+| `file_path` | TEXT PK | Ruta absoluta |
 | `duration_seconds` | REAL | Duración. NULL si ffprobe no la trae |
 | `width`, `height` | INTEGER | Tamaño del video. NULL en un audio |
 | `video_codec` | TEXT | Códec de video, por ejemplo `h264`. NULL en un audio |
@@ -95,7 +95,7 @@ Un archivo, de video o de audio. La fila guarda lo que ffprobe puede leer y la i
 | `size_bytes` | INTEGER | Tamaño del archivo |
 | `mtime_seconds` | INTEGER | Fecha de modificación, en segundos |
 
-Un archivo indexado antes de esta tabla no tiene fila. La próxima vez que se elige se anota la identidad y no se rehacen los frames ni el texto que ya estaban. A partir de ahí, un tamaño o una fecha distintos vuelven a generar ese archivo.
+La primera vez que un archivo se indexa, la fila de `files` queda en la misma transacción que sus frames o su texto. Si después el tamaño y la fecha siguen iguales, no se rehacen. Si alguno cambia, se vuelve a generar solo ese archivo.
 
 ### `frames`
 
@@ -104,7 +104,7 @@ Un frame de visión.
 | Columna | Tipo | Contenido |
 | --- | --- | --- |
 | `id` | INTEGER PK | Autoincremental |
-| `video_path` | TEXT | Ruta absoluta del video |
+| `file_path` | TEXT | Ruta absoluta del archivo |
 | `timestamp_seconds` | REAL | Segundo del frame. El primero es 0. Después hay uno en cada corte y, como máximo, cada 2 segundos |
 | `embedding` | BLOB | 512 float32, ya normalizados L2 |
 | `thumbnail_path` | TEXT | JPEG en `$XDG_CACHE_HOME/gtklip/frames/` |
@@ -127,13 +127,13 @@ Un fragmento de lo que Whisper escuchó. El inicio y el fin los pone el modelo, 
 | Columna | Tipo | Contenido |
 | --- | --- | --- |
 | `id` | INTEGER PK | Autoincremental. Es el `rowid` de FTS5 |
-| `video_path` | TEXT | Ruta absoluta del video o del audio |
+| `file_path` | TEXT | Ruta absoluta del archivo |
 | `t0_seconds` | REAL | Inicio del fragmento |
 | `t1_seconds` | REAL | Fin del fragmento |
 | `text` | TEXT | Lo dicho, sin el espacio inicial que deja Whisper |
 | `thumbnail_path` | TEXT | JPEG del frame en `t0`, en `$XDG_CACHE_HOME/gtklip/transcripts/`. NULL si ffmpeg no pudo sacarlo |
 
-Cada video se escribe en una transacción. Si falla, se hace rollback y no queda a medias.
+Cada archivo se escribe en una transacción. Si falla, se hace rollback y no queda a medias.
 
 ### `transcript_state`
 
@@ -141,10 +141,10 @@ Marca de que ese archivo ya se intentó. **Solo texto** y **Frames y texto** pro
 
 | Columna | Tipo | Contenido |
 | --- | --- | --- |
-| `video_path` | TEXT PK | Ruta absoluta del video o del audio |
+| `file_path` | TEXT PK | Ruta absoluta del archivo |
 | `status` | TEXT | `ok` si hubo segmentos, `no-audio` si el PCM duró menos de medio segundo |
 
-Un fallo de ffmpeg o de Whisper no escribe esta fila, así que ese video se reintenta la próxima vez.
+Un fallo de ffmpeg o de Whisper no escribe esta fila, así que ese archivo se reintenta la próxima vez.
 
 ### `transcript_fts`
 

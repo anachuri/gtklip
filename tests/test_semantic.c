@@ -23,7 +23,7 @@ static float best_score(GPtrArray *hits, const char *fragment) {
     float best = -2.f;
     for (guint i = 0; i < hits->len; i++) {
         SearchHit *hit = hits->pdata[i];
-        if (strstr(hit->video_path, fragment) != NULL && hit->score > best) {
+        if (strstr(hit->file_path, fragment) != NULL && hit->score > best) {
             best = hit->score;
         }
     }

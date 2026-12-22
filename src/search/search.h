@@ -5,7 +5,7 @@
 #include "inference/mclip_text.h"
 
 typedef struct {
-    char *video_path;
+    char *file_path;
     double timestamp_seconds;
     char *thumbnail_path;
     char *quote;

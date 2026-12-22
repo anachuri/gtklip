@@ -81,8 +81,8 @@ static int cmp_path(gconstpointer a, gconstpointer b) {
     return g_strcmp0(sa, sb);
 }
 
-static char *frame_dir_for(const char *cache_dir, const char *video_path) {
-    return gtklip_frame_cache_dir(cache_dir, video_path);
+static char *frame_dir_for(const char *cache_dir, const char *file_path) {
+    return gtklip_frame_cache_dir(cache_dir, file_path);
 }
 
 static gboolean load_vision(IndexRequest *request, GError **error) {
@@ -135,19 +135,19 @@ static gboolean index_video_list(IndexRequest *request, GPtrArray *videos, gbool
             request->videos_failed++;
             continue;
         }
-        GtklipVideoId stored;
-        if (!db_video_id(request->db, video, &stored, &info_error)) {
+        GtklipFileId stored;
+        if (!db_file_id(request->db, video, &stored, &info_error)) {
             gtklip_media_info_clear(&info);
             g_propagate_error(error, info_error);
             return FALSE;
         }
         int already = db_frame_count_for(request->db, video);
-        gboolean same = stored.present && stored.size_bytes == info.size_bytes &&
-                        stored.mtime_seconds == info.mtime_seconds;
-        if (already > 0 && (!stored.present || same)) {
-            if (!stored.present &&
-                !db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
-                                   info.creation_time, info.size_bytes, info.mtime_seconds, &info_error)) {
+        gboolean known = stored.present && stored.fingerprinted;
+        gboolean same = known && stored.size_bytes == info.size_bytes && stored.mtime_seconds == info.mtime_seconds;
+        if (already > 0 && (!known || same)) {
+            if (!known &&
+                !db_file_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                                  info.creation_time, info.size_bytes, info.mtime_seconds, &info_error)) {
                 gtklip_media_info_clear(&info);
                 g_propagate_error(error, info_error);
                 return FALSE;
@@ -158,7 +158,7 @@ static gboolean index_video_list(IndexRequest *request, GPtrArray *videos, gbool
             request->videos_ok++;
             continue;
         }
-        if (stored.present && !same && !db_delete_video_transcript(request->db, video, &info_error)) {
+        if (stored.present && !same && !db_delete_file_transcript(request->db, video, &info_error)) {
             gtklip_media_info_clear(&info);
             g_propagate_error(error, info_error);
             return FALSE;
@@ -196,12 +196,16 @@ static gboolean index_video_list(IndexRequest *request, GPtrArray *videos, gbool
             }
             return FALSE;
         }
-        if (replace && !db_delete_video_frames(request->db, video, &local)) {
+        if ((replace && !db_delete_file_frames(request->db, video, &local)) ||
+            !db_file_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                              info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
             gtklip_media_info_clear(&info);
             db_rollback(request->db, NULL);
             g_propagate_error(error, local);
             g_ptr_array_free(frames, TRUE);
-            rm_rf(extract_dir);
+            if (replace) {
+                rm_rf(extract_dir);
+            }
             return FALSE;
         }
 
@@ -263,12 +267,6 @@ static gboolean index_video_list(IndexRequest *request, GPtrArray *videos, gbool
                     first_error = g_strdup_printf("No se pudieron guardar las miniaturas de %s", base);
                 }
             }
-        }
-        if (!db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
-                               info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
-            gtklip_media_info_clear(&info);
-            g_propagate_error(error, local);
-            return FALSE;
         }
         gtklip_media_info_clear(&info);
         request->videos_ok++;

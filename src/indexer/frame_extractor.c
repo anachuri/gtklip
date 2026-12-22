@@ -29,7 +29,7 @@ static char *tail(const char *text, gsize max_len) {
     return g_strdup(text + (len - max_len));
 }
 
-gboolean frame_extractor_extract(const char *video_path, const char *out_dir, double interval_seconds,
+gboolean frame_extractor_extract(const char *file_path, const char *out_dir, double interval_seconds,
                                  GPtrArray **out_frames, GError **error) {
     if (interval_seconds <= 0.0) {
         g_set_error(error, GTKLIP_ERROR, 1, "El intervalo de frames tiene que ser positivo");
@@ -48,7 +48,7 @@ gboolean frame_extractor_extract(const char *video_path, const char *out_dir, do
         interval_seconds);
     g_autofree char *pattern = g_build_filename(out_dir, "frame_%06d.jpg", NULL);
 
-    char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-y",     "-an", "-i",  (char *)video_path, "-vf",
+    char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-y",     "-an", "-i",  (char *)file_path, "-vf",
                     filter,   "-fps_mode", "vfr",         "-q:v",    "3",   pattern, NULL};
 
     g_autofree char *stderr_buf = NULL;
@@ -62,7 +62,7 @@ gboolean frame_extractor_extract(const char *video_path, const char *out_dir, do
     }
     if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
         g_autofree char *detail = tail(stderr_buf, 600);
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no pudo leer el video (%s): %s", video_path,
+        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no pudo leer el video (%s): %s", file_path,
                     detail[0] != '\0' ? detail : "sin mensaje");
         return FALSE;
     }
@@ -82,7 +82,7 @@ gboolean frame_extractor_extract(const char *video_path, const char *out_dir, do
     g_ptr_array_sort(names, cmp_path);
 
     if (names->len == 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no generó frames para %s", video_path);
+        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no generó frames para %s", file_path);
         g_ptr_array_free(names, TRUE);
         return FALSE;
     }
@@ -101,7 +101,7 @@ gboolean frame_extractor_extract(const char *video_path, const char *out_dir, do
     }
     if (times->len != names->len) {
         g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg devolvió %u frames y %u tiempos para %s", names->len, times->len,
-                    video_path);
+                    file_path);
         g_array_free(times, TRUE);
         g_ptr_array_free(names, TRUE);
         return FALSE;

@@ -56,28 +56,28 @@ char *gtklip_cache_dir(void) {
     return g_build_filename(g_get_user_cache_dir(), "gtklip", NULL);
 }
 
-static char *cache_leaf(const char *video_path) {
-    g_autofree char *base = g_path_get_basename(video_path);
+static char *cache_leaf(const char *file_path) {
+    g_autofree char *base = g_path_get_basename(file_path);
     for (char *p = base; p != NULL && *p != '\0'; p++) {
         if (*p == '/' || *p == '\\') {
             *p = '_';
         }
     }
-    return g_strdup_printf("%08x_%s", g_str_hash(video_path), base != NULL ? base : "archivo");
+    return g_strdup_printf("%08x_%s", g_str_hash(file_path), base != NULL ? base : "archivo");
 }
 
-char *gtklip_frame_cache_dir(const char *cache_dir, const char *video_path) {
-    g_autofree char *leaf = cache_leaf(video_path);
+char *gtklip_frame_cache_dir(const char *cache_dir, const char *file_path) {
+    g_autofree char *leaf = cache_leaf(file_path);
     return g_build_filename(cache_dir, "frames", leaf, NULL);
 }
 
-char *gtklip_transcript_cache_dir(const char *cache_dir, const char *video_path) {
-    g_autofree char *leaf = cache_leaf(video_path);
+char *gtklip_transcript_cache_dir(const char *cache_dir, const char *file_path) {
+    g_autofree char *leaf = cache_leaf(file_path);
     return g_build_filename(cache_dir, "transcripts", leaf, NULL);
 }
 
-char *gtklip_pcm_cache_path(const char *cache_dir, const char *video_path) {
-    g_autofree char *leaf = cache_leaf(video_path);
+char *gtklip_pcm_cache_path(const char *cache_dir, const char *file_path) {
+    g_autofree char *leaf = cache_leaf(file_path);
     g_autofree char *name = g_strdup_printf("%s.f32", leaf);
     return g_build_filename(cache_dir, "audio", name, NULL);
 }
@@ -102,13 +102,13 @@ static void rm_rf(const char *path) {
     }
 }
 
-void gtklip_cache_forget_video(const char *cache_dir, const char *video_path) {
-    if (cache_dir == NULL || cache_dir[0] == '\0' || video_path == NULL || video_path[0] == '\0') {
+void gtklip_cache_forget_file(const char *cache_dir, const char *file_path) {
+    if (cache_dir == NULL || cache_dir[0] == '\0' || file_path == NULL || file_path[0] == '\0') {
         return;
     }
-    g_autofree char *frames = gtklip_frame_cache_dir(cache_dir, video_path);
-    g_autofree char *transcripts = gtklip_transcript_cache_dir(cache_dir, video_path);
-    g_autofree char *pcm = gtklip_pcm_cache_path(cache_dir, video_path);
+    g_autofree char *frames = gtklip_frame_cache_dir(cache_dir, file_path);
+    g_autofree char *transcripts = gtklip_transcript_cache_dir(cache_dir, file_path);
+    g_autofree char *pcm = gtklip_pcm_cache_path(cache_dir, file_path);
     rm_rf(frames);
     rm_rf(transcripts);
     rm_rf(pcm);

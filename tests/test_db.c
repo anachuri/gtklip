@@ -41,7 +41,7 @@ int main(void) {
     check(rows != NULL && rows->len == 2, "get all");
     if (rows != NULL && rows->len == 2) {
         GtklipEmbedding *row = rows->pdata[0];
-        check(g_strcmp0(row->video_path, "/tmp/a.mp4") == 0, "path");
+        check(g_strcmp0(row->file_path, "/tmp/a.mp4") == 0, "path");
         check(row->timestamp_seconds == 1.5, "timestamp");
         check(row->embedding_dim == 4, "dim");
         check(row->embedding[0] == 1.f && row->embedding[3] == 0.5f, "values");
@@ -74,14 +74,14 @@ int main(void) {
     check(db_transcript_is_done(db, "/tmp/a.mp4"), "done a");
     check(db_transcript_pending_count(db) == 1, "pending after mark");
 
-    check(db_delete_video_frames(db, "/tmp/a.mp4", &error), "delete frames a");
+    check(db_delete_file_frames(db, "/tmp/a.mp4", &error), "delete frames a");
     check(db_frame_count(db) == 1, "b frames remain");
     GPtrArray *still = db_search_transcripts(db, "playa", 10, &error);
     check(still != NULL && still->len == 1, "transcript survives vision delete");
     if (still != NULL) {
         g_ptr_array_free(still, TRUE);
     }
-    check(db_delete_video_transcript(db, "/tmp/a.mp4", &error), "delete transcript a");
+    check(db_delete_file_transcript(db, "/tmp/a.mp4", &error), "delete transcript a");
     check(!db_transcript_is_done(db, "/tmp/a.mp4"), "state cleared");
     GPtrArray *gone = db_search_transcripts(db, "playa", 10, &error);
     check(gone != NULL && gone->len == 0, "fts cleared");
@@ -90,9 +90,9 @@ int main(void) {
     }
     check(db_frame_count(db) == 1, "b still indexed");
 
-    check(db_video_remember(db, "/tmp/a.mp4", 12.5, 640, 360, "h264", NULL, 1000, 50, &error), "remember a");
-    GtklipVideoId id = {0};
-    check(db_video_id(db, "/tmp/a.mp4", &id, &error) && id.present, "video id");
+    check(db_file_remember(db, "/tmp/a.mp4", 12.5, 640, 360, "h264", NULL, 1000, 50, &error), "remember a");
+    GtklipFileId id = {0};
+    check(db_file_id(db, "/tmp/a.mp4", &id, &error) && id.present && id.fingerprinted, "file id");
     check(id.size_bytes == 1000 && id.mtime_seconds == 50, "video identity");
     check(db_frame_count_for(db, "/tmp/b.mp4") == 1, "frames for b");
 
@@ -112,7 +112,7 @@ int main(void) {
     check(db_insert_embedding(db, dead, 2.0, b, 4, dead_jpeg, &error), "insert dead");
     check(db_insert_transcript(db, dead, 0.0, 1.0, "frase huerfana del archivo", NULL, &error), "dead transcript");
     check(db_transcript_mark(db, dead, "ok", &error), "dead state");
-    check(db_video_remember(db, dead, 1.0, 0, 0, NULL, NULL, 1, 1, &error), "dead video");
+    check(db_file_remember(db, dead, 1.0, 0, 0, NULL, NULL, 1, 1, &error), "dead file");
     GPtrArray *found = db_search_transcripts(db, "huerfana", 10, &error);
     check(found != NULL && found->len == 1, "dead transcript searchable");
     if (found != NULL) {
@@ -122,8 +122,8 @@ int main(void) {
     check(db_frame_count_for(db, live) == 1, "live frame remains");
     check(db_frame_count_for(db, dead) == 0, "dead frames gone");
     check(!db_transcript_is_done(db, dead), "dead state gone");
-    GtklipVideoId dead_id = {0};
-    check(db_video_id(db, dead, &dead_id, &error) && !dead_id.present, "dead video row gone");
+    GtklipFileId dead_id = {0};
+    check(db_file_id(db, dead, &dead_id, &error) && !dead_id.present, "dead file row gone");
     GPtrArray *orphan = db_search_transcripts(db, "huerfana", 10, &error);
     check(orphan != NULL && orphan->len == 0, "dead transcript gone");
     if (orphan != NULL) {
@@ -135,7 +135,7 @@ int main(void) {
     check(db_frame_count_for(db, live) == 1, "second drop keeps live");
 
     check(db_clear(db, &error), "clear");
-    check(db_video_id(db, "/tmp/a.mp4", &id, &error) && !id.present, "video cleared");
+    check(db_file_id(db, "/tmp/a.mp4", &id, &error) && !id.present, "file cleared");
     check(db_frame_count(db) == 0, "count after clear");
     check(db_transcript_pending_count(db) == 0, "pending after clear");
     db_close(db);

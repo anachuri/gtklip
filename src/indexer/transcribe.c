@@ -18,15 +18,15 @@ static gboolean cancelled(TranscribeRequest *request) {
     return request->cancellable != NULL && g_cancellable_is_cancelled(request->cancellable);
 }
 
-static char *pcm_path_for(const char *cache_dir, const char *video_path) {
-    char *path = gtklip_pcm_cache_path(cache_dir, video_path);
+static char *pcm_path_for(const char *cache_dir, const char *file_path) {
+    char *path = gtklip_pcm_cache_path(cache_dir, file_path);
     g_autofree char *dir = g_path_get_dirname(path);
     g_mkdir_with_parents(dir, 0700);
     return path;
 }
 
-static char *thumb_dir_for(const char *cache_dir, const char *video_path) {
-    return gtklip_transcript_cache_dir(cache_dir, video_path);
+static char *thumb_dir_for(const char *cache_dir, const char *file_path) {
+    return gtklip_transcript_cache_dir(cache_dir, file_path);
 }
 
 /* Ten minutes of 16 kHz audio, with five seconds repeated so a word is not cut in half. */
@@ -159,10 +159,10 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
     return TRUE;
 }
 
-static gboolean grab_thumb(const char *video_path, double seconds, const char *jpg_path) {
+static gboolean grab_thumb(const char *file_path, double seconds, const char *jpg_path) {
     g_autofree char *ss = g_strdup_printf("%.3f", seconds);
     char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", ss, "-i",
-                    (char *)video_path, "-frames:v", "1", "-q:v", "3", (char *)jpg_path, NULL};
+                    (char *)file_path, "-frames:v", "1", "-q:v", "3", (char *)jpg_path, NULL};
     int status = 0;
     if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL, NULL,
                       &status, NULL)) {
@@ -206,19 +206,19 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
             request->videos_failed++;
             continue;
         }
-        GtklipVideoId stored;
-        if (!db_video_id(request->db, video, &stored, &info_error)) {
+        GtklipFileId stored;
+        if (!db_file_id(request->db, video, &stored, &info_error)) {
             gtklip_media_info_clear(&info);
             g_propagate_error(error, info_error);
             whisper_rt_close(model);
             return FALSE;
         }
-        gboolean same = stored.present && stored.size_bytes == info.size_bytes &&
-                        stored.mtime_seconds == info.mtime_seconds;
-        if (db_transcript_is_done(request->db, video) && (!stored.present || same)) {
-            if (!stored.present &&
-                !db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
-                                   info.creation_time, info.size_bytes, info.mtime_seconds, &info_error)) {
+        gboolean known = stored.present && stored.fingerprinted;
+        gboolean same = known && stored.size_bytes == info.size_bytes && stored.mtime_seconds == info.mtime_seconds;
+        if (db_transcript_is_done(request->db, video) && (!known || same)) {
+            if (!known &&
+                !db_file_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                                  info.creation_time, info.size_bytes, info.mtime_seconds, &info_error)) {
                 gtklip_media_info_clear(&info);
                 g_propagate_error(error, info_error);
                 whisper_rt_close(model);
@@ -247,10 +247,10 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
         }
         if (n_samples < 8000) {
             g_unlink(pcm_path);
-            if (!db_begin(request->db, &local) || !db_delete_video_transcript(request->db, video, &local) ||
-                !db_transcript_mark(request->db, video, "no-audio", &local) || !db_commit(request->db, &local) ||
-                !db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
-                                   info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
+            if (!db_begin(request->db, &local) || !db_delete_file_transcript(request->db, video, &local) ||
+                !db_file_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                                  info.creation_time, info.size_bytes, info.mtime_seconds, &local) ||
+                !db_transcript_mark(request->db, video, "no-audio", &local) || !db_commit(request->db, &local)) {
                 gtklip_media_info_clear(&info);
                 db_rollback(request->db, NULL);
                 g_propagate_error(error, local);
@@ -287,7 +287,9 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
 
         g_autofree char *thumb_dir = thumb_dir_for(request->cache_dir, video);
         g_mkdir_with_parents(thumb_dir, 0700);
-        if (!db_begin(request->db, &local) || !db_delete_video_transcript(request->db, video, &local)) {
+        if (!db_begin(request->db, &local) || !db_delete_file_transcript(request->db, video, &local) ||
+            !db_file_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
+                              info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
             gtklip_media_info_clear(&info);
             db_rollback(request->db, NULL);
             g_ptr_array_free(segments, TRUE);
@@ -311,9 +313,7 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
             request->segments++;
         }
         g_ptr_array_free(segments, TRUE);
-        if (!stored_ok || !db_transcript_mark(request->db, video, "ok", &local) || !db_commit(request->db, &local) ||
-            !db_video_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
-                               info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
+        if (!stored_ok || !db_transcript_mark(request->db, video, "ok", &local) || !db_commit(request->db, &local)) {
             gtklip_media_info_clear(&info);
             db_rollback(request->db, NULL);
             if (first_error == NULL && local != NULL) {
