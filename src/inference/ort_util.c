@@ -357,12 +357,16 @@ static gboolean run_primary(OrtModel *model, const OrtFeed *feeds, size_t n_feed
     }
     int64_t count = 1;
     for (size_t i = 0; i < n_dims; i++) {
-        if (dims[i] <= 0) {
+        if (dims[i] <= 0 || count > INT64_MAX / dims[i]) {
             g_set_error(error, GTKLIP_ERROR, 1, "Dimensión de salida inválida");
             goto done;
         }
         count *= dims[i];
         dims_out[i] = dims[i];
+    }
+    if ((uint64_t)count > G_MAXSIZE / sizeof(float)) {
+        g_set_error(error, GTKLIP_ERROR, 1, "El embedding no entra en memoria");
+        goto done;
     }
     float *data = NULL;
     if (!ort_ok(api, api->GetTensorMutableData(output, (void **)&data), error)) {

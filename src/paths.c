@@ -82,6 +82,11 @@ char *gtklip_pcm_cache_path(const char *cache_dir, const char *file_path) {
     return g_build_filename(cache_dir, "audio", name, NULL);
 }
 
+char *gtklip_preview_cache_dir(const char *cache_dir, const char *file_path) {
+    g_autofree char *leaf = cache_leaf(file_path);
+    return g_build_filename(cache_dir, "previews", leaf, NULL);
+}
+
 static void rm_rf(const char *path) {
     if (path == NULL || !g_file_test(path, G_FILE_TEST_EXISTS)) {
         return;
@@ -108,8 +113,10 @@ void gtklip_cache_forget_file(const char *cache_dir, const char *file_path) {
     }
     g_autofree char *frames = gtklip_frame_cache_dir(cache_dir, file_path);
     g_autofree char *transcripts = gtklip_transcript_cache_dir(cache_dir, file_path);
+    g_autofree char *previews = gtklip_preview_cache_dir(cache_dir, file_path);
     g_autofree char *pcm = gtklip_pcm_cache_path(cache_dir, file_path);
     rm_rf(frames);
     rm_rf(transcripts);
+    rm_rf(previews);
     rm_rf(pcm);
 }

@@ -74,6 +74,10 @@ gboolean clip_vision_embed_file(ClipVision *vision, const char *image_path, floa
     if (gdk_pixbuf_get_width(pixbuf) != 224 || gdk_pixbuf_get_height(pixbuf) != 224) {
         GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pixbuf, 224, 224, GDK_INTERP_BILINEAR);
         g_object_unref(pixbuf);
+        if (scaled == NULL) {
+            g_set_error(error, GTKLIP_ERROR, 1, "No se pudo escalar %s a 224x224", image_path);
+            return FALSE;
+        }
         pixbuf = scaled;
     }
 

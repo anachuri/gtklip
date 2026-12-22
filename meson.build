@@ -63,6 +63,7 @@ core = files(
   'src/indexer/missing.c',
   'src/indexer/media_info.c',
   'src/indexer/frame_extractor.c',
+  'src/indexer/preview.c',
   'src/indexer/pipeline.c',
   'src/search/cosine_similarity.c',
   'src/search/search.c',
@@ -98,7 +99,7 @@ test_cosine = executable(
   include_directories: inc,
   dependencies: [libm],
 )
-test('cosine', test_cosine)
+test('cosine', test_cosine, suite: 'fast')
 
 test_color = executable(
   'test_color_scheme',
@@ -106,7 +107,7 @@ test_color = executable(
   include_directories: inc,
   dependencies: [gtk, glib],
 )
-test('color-scheme', test_color)
+test('color-scheme', test_color, suite: 'fast')
 
 test_db = executable(
   'test_db',
@@ -114,7 +115,7 @@ test_db = executable(
   include_directories: inc,
   dependencies: [glib, sqlite, libm],
 )
-test('db', test_db)
+test('db', test_db, suite: 'fast')
 
 test_frames = executable(
   'test_frames',
@@ -122,7 +123,15 @@ test_frames = executable(
   include_directories: inc,
   dependencies: [glib, libm],
 )
-test('frames', test_frames)
+test('frames', test_frames, suite: 'fast')
+
+test_preview = executable(
+  'test_preview',
+  sources: ['tests/test_preview.c', 'src/common.c', 'src/paths.c', 'src/indexer/preview.c'],
+  include_directories: inc,
+  dependencies: [glib, pixbuf, libm],
+)
+test('preview', test_preview, suite: 'fast')
 
 test_tokenizer = executable(
   'test_tokenizer',
@@ -137,7 +146,7 @@ test_tokenizer = executable(
   dependencies: [glib, ort, libm],
   build_rpath: ort_rpath,
 )
-test('tokenizer', test_tokenizer, timeout: 60)
+test('tokenizer', test_tokenizer, suite: 'models', timeout: 60)
 
 test_mclip = executable(
   'test_mclip',
@@ -152,7 +161,7 @@ test_mclip = executable(
   dependencies: [glib, ort, libm],
   build_rpath: ort_rpath,
 )
-test('mclip', test_mclip, timeout: 30)
+test('mclip', test_mclip, suite: 'models', timeout: 30)
 
 test_semantic = executable(
   'test_semantic',
@@ -161,4 +170,4 @@ test_semantic = executable(
   dependencies: [glib, pixbuf, dependency('gio-2.0'), sqlite, ort, whisper, libm],
   build_rpath: ort_rpath,
 )
-test('semantic', test_semantic, timeout: 900)
+test('semantic', test_semantic, suite: 'slow', timeout: 900)

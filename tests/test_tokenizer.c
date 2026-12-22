@@ -58,6 +58,51 @@ int main(void) {
     rc |= expect_ids(tokenizer, "A", (int64_t[]){49406, 320, 49407}, 3);
     rc |= expect_ids(tokenizer, "hello", hello, 3);
     rc |= expect_ids(tokenizer, "a photo of a cat", cat, 7);
+    rc |= expect_ids(tokenizer, "", (int64_t[]){49406, 49407}, 2);
+    rc |= expect_ids(tokenizer, "   ", (int64_t[]){49406, 49407}, 2);
+    rc |= expect_ids(tokenizer, "Hello, world!", (int64_t[]){49406, 3306, 267, 1002, 256, 49407}, 6);
+    rc |= expect_ids(tokenizer, "cat.", (int64_t[]){49406, 2368, 269, 49407}, 4);
+    rc |= expect_ids(tokenizer, "a photo of a dog", (int64_t[]){49406, 320, 1125, 539, 320, 1929, 49407}, 7);
+
+    int64_t ids[GTKLIP_CONTEXT_LENGTH];
+    int64_t mask[GTKLIP_CONTEXT_LENGTH];
+    GError *encode_error = NULL;
+    if (!clip_tokenizer_encode(tokenizer, "\xff", ids, mask, &encode_error)) {
+        g_clear_error(&encode_error);
+    } else {
+        fprintf(stderr, "FAIL invalid utf-8 was accepted\n");
+        rc = 1;
+    }
+
+    GString *long_text = g_string_new(NULL);
+    for (int i = 0; i < 80; i++) {
+        g_string_append(long_text, "photo ");
+    }
+    if (!clip_tokenizer_encode(tokenizer, long_text->str, ids, mask, &encode_error)) {
+        fprintf(stderr, "FAIL long text: %s\n", encode_error->message);
+        g_error_free(encode_error);
+        rc = 1;
+    } else if (ids[0] != 49406 || ids[GTKLIP_CONTEXT_LENGTH - 1] != 49407) {
+        fprintf(stderr, "FAIL long text was not truncated to %d tokens (%lld .. %lld)\n", GTKLIP_CONTEXT_LENGTH,
+                (long long)ids[0], (long long)ids[GTKLIP_CONTEXT_LENGTH - 1]);
+        rc = 1;
+    }
+    g_string_free(long_text, TRUE);
+
+    if (g_getenv("GTKLIP_DUMP_IDS") != NULL) {
+        const char *extra[] = {"Hello, world!", "cat.", "a photo of a dog"};
+        for (guint i = 0; i < G_N_ELEMENTS(extra); i++) {
+            if (!clip_tokenizer_encode(tokenizer, extra[i], ids, mask, &encode_error)) {
+                fprintf(stderr, "dump fail %s\n", encode_error->message);
+                continue;
+            }
+            fprintf(stderr, "DUMP %s:", extra[i]);
+            for (int j = 0; j < GTKLIP_CONTEXT_LENGTH && mask[j]; j++) {
+                fprintf(stderr, " %lld", (long long)ids[j]);
+            }
+            fprintf(stderr, "\n");
+        }
+    }
     clip_tokenizer_free(tokenizer);
     if (rc == 0) {
         printf("tokenizer ok\n");

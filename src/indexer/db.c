@@ -171,7 +171,11 @@ static gboolean db_exec_path(GtklipDb *db, const char *sql, const char *file_pat
     if (rc != SQLITE_OK) {
         return db_fail(db, rc, error);
     }
-    sqlite3_bind_text(stmt, 1, file_path, -1, SQLITE_TRANSIENT);
+    rc = sqlite3_bind_text(stmt, 1, file_path, -1, SQLITE_TRANSIENT);
+    if (rc != SQLITE_OK) {
+        sqlite3_finalize(stmt);
+        return db_fail(db, rc, error);
+    }
     rc = sqlite3_step(stmt);
     sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE) {

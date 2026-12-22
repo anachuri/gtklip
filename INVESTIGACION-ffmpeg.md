@@ -206,7 +206,9 @@ ffmpeg -ss 22 -t 2.5 -i VIDEO \
 
 En este único clip, con movimiento de patrón de prueba, el WebP pesó cerca de un tercio del GIF. No comparé la calidad a ojo ni con otra métrica. Un plano quieto va a achicar los tres. No tomaría el WebM de esta corrida como techo: el CRF 36 no es el mismo ajuste que la calidad 70 del WebP.
 
-El formato liviano y la UI de GTK 4.8 no coinciden. En `/usr/lib/x86_64-linux-gnu/gdk-pixbuf-2.0/2.10.0/loaders` hay loader de GIF y no hay loader de WebP. Los headers de GTK 4.8 no tienen `gtk_image_new_from_animation`. Sí está `GtkVideo` (`gtk_video_new_for_filename`). Un GIF se puede decodificar; el widget de imagen de GTK4 no es un reproductor de animaciones. Un WebP animado, en esta instalación, ni siquiera tiene loader. Un clip corto en un contenedor que `GtkVideo` abra (mp4 o webm) es el camino que esta versión de GTK ya expone. No probé la reproducción en una ventana.
+El formato liviano y la UI de GTK 4.8 no coinciden. Los headers de GTK 4.8 no tienen `gtk_image_new_from_animation`. `GtkVideo` está, pero en esta máquina `gtk_video_new_for_filename` responde «GTK could not find a media module»: no está instalado el paquete del backend GStreamer de GTK 4. El loader de GIF de gdk-pixbuf sí está, y también el de WebP (ese loader no se usó para animación).
+
+Implementado el 22 de diciembre de 2026: al pasar el mouse sobre un resultado de video, ffmpeg corta 2,5 s desde ese timestamp a un GIF de 320 px y 8 fps, con paleta. La grilla avanza los cuadros con `GdkPixbufAnimation`. El click sigue abriendo mpv, vlc o `xdg-open`. Un audio no genera clip. El archivo queda en la caché y se borra junto con el resto cuando el video ya no está.
 
 ## 5. OCR con Tesseract
 

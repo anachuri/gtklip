@@ -11,5 +11,6 @@ char *gtklip_cache_dir(void);
 char *gtklip_frame_cache_dir(const char *cache_dir, const char *file_path);
 char *gtklip_transcript_cache_dir(const char *cache_dir, const char *file_path);
 char *gtklip_pcm_cache_path(const char *cache_dir, const char *file_path);
-/* Removes that file's frame JPEGs, transcript JPEGs and PCM. Missing entries are left alone. */
+char *gtklip_preview_cache_dir(const char *cache_dir, const char *file_path);
+/* Removes that file's frame JPEGs, transcript JPEGs, preview clips and PCM. Missing entries are left alone. */
 void gtklip_cache_forget_file(const char *cache_dir, const char *file_path);

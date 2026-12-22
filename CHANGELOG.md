@@ -1,0 +1,38 @@
+# Cambios
+
+## Auditoría
+
+Revisión del código C el 22 de diciembre de 2026. Lo que se arregló:
+
+- `clip_vision_embed_file` (`src/inference/clip_vision.c`). Si `gdk_pixbuf_scale_simple` no puede armar la imagen de 224×224, el puntero queda nulo y el preproceso lo usaba igual. Ahora la función devuelve error.
+- `run_primary` (`src/inference/ort_util.c`). El producto de las dimensiones de la salida de ONNX se multiplicaba sin tope y después se copiaba esa cantidad de floats. Si una dimensión viniera mal, el tamaño desbordaba. Ahora se corta antes de copiar.
+- `db_exec_path` (`src/indexer/db.c`). `sqlite3_bind_text` no se revisaba. Si el bind fallaba, igual se ejecutaba el statement. Ahora se finaliza y se devuelve el error.
+- `is_video_path` (`src/ui/window.c`). Al renombrar la columna `video_path` a `file_path`, el reemplazo también le cambió el nombre a esta función, que solo acepta `.mp4`, `.mkv` y `.webm`. Volvió a llamarse `is_video_path`. Un audio no entra al indexado de frames.
+
+Lo que se revisó y ya estaba bien:
+
+- Las consultas SQL usan `sqlite3_prepare_v2` y `sqlite3_bind_*`. La frase de FTS5 se parte en palabras y cada una va entre comillas; el texto armado entra como un parámetro, no pegado al SQL.
+- El tokenizador BPE de CLIP trunca a 77 tokens (`GTKLIP_CONTEXT_LENGTH`): inicio, como máximo 75 del texto, y fin. El resto del buffer queda en cero.
+- `ffmpeg` y `ffprobe` se lanzan con `g_spawn_sync`. La extracción de frames exige salida 0. Un video que ffmpeg no lee devuelve error y no sigue a CLIP. El thumbnail de un audio puede fallar; en ese caso el segmento se guarda sin JPEG.
+- Los `OrtValue` de una inferencia se liberan en el camino de error de `run_primary`. La sesión se libera en `ort_model_free`.
+- El indexado, la transcripción y la búsqueda corren en `g_thread_new`. La ventana se actualiza en el hilo de GTK con un timeout de 100 ms. No se tocan widgets desde el hilo de trabajo.
+
+## Optimización
+
+No se cambió el camino caliente. Estas tres cosas ya estaban:
+
+- Un archivo ya indexado se saltea si `files.size_bytes` y `files.mtime_seconds` coinciden con el archivo en disco. Si cambió, se rehace solo ese archivo.
+- `clip_vision_create` y `mclip_text_create` arman la `OrtSession` una vez. El puntero vive en el estado de la ventana y las inferencias siguientes lo reutilizan.
+- Los embeddings de un archivo y los segmentos de una transcripción entran en un `BEGIN` / `COMMIT`. No hay un commit por frame.
+
+Batch de frames: el archivo `models/clip-vision.onnx` contiene el símbolo `batch_size` (buscado el 22 de diciembre de 2026 en los bytes del modelo). El export declara un batch con nombre. La app sigue mandando la forma `[1, 3, 224, 224]`, un frame por `Run`. No se pasó a batch mayor que 1: no se ejecutó una inferencia con N>1 para comprobar que el grafo lo acepta, y el test semántico cubre el camino de a un frame.
+
+Medición del camino actual, no de un cambio: `meson test -C build semantic --suite slow` tardó 4 segundos. Indexó dos videos de 4 segundos generados con ffmpeg (rojo y azul), 4 frames en total, cargó el modelo de texto y ordenó cuatro consultas. Rojo ganó a azul en las dos frases de rojo (0.305 contra 0.253 en inglés). No hay un “después” porque esta pasada no modificó ese camino.
+
+## Tests
+
+Criterion y CMocka no están en el sistema (`pkg-config` no los encuentra). No se bajó ninguno. Los tests siguen siendo programas C lanzados por `meson test`.
+
+- `meson test -C build --suite fast` corre coseno, esquema de color, base y frames. No carga ONNX.
+- `--suite models` corre el tokenizador BPE y el WordPiece de mclip. Necesita los archivos del modelo. Frases fijas: vacío, espacios, “a”, “A”, “hello”, “a photo of a cat”, “Hello, world!”, “cat.”, “a photo of a dog”, un texto de 80 veces “photo ” que tiene que cerrar en el token 77, y un byte inválido que tiene que fallar.
+- `--suite slow` es `test_semantic`. Genera un video rojo y uno azul, indexa y comprueba el orden. El 22 de diciembre de 2026 pasó en 4 segundos. El timeout de Meson es 900. Si faltan el modelo o ffmpeg, el programa sale 77 y Meson lo cuenta como fallo, no como skip.

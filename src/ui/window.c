@@ -4,6 +4,7 @@
 #include "indexer/db.h"
 #include "indexer/missing.h"
 #include "indexer/pipeline.h"
+#include "indexer/preview.h"
 #include "indexer/transcribe.h"
 #include "inference/mclip_text.h"
 #include "inference/clip_vision.h"
@@ -50,6 +51,8 @@ typedef struct {
     GPtrArray *picked;
     int job;
     GCancellable *cancel;
+    guint preview_gen;
+    GtkWidget *preview_button;
 } AppState;
 
 enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3 };
@@ -72,10 +75,17 @@ static char *format_timestamp(double seconds) {
     return g_strdup_printf("%d:%02d", m, s);
 }
 
+static void preview_restore(GtkWidget *button);
+
 static void clear_results(AppState *state) {
-    GtkWidget *child = NULL;
-    while ((child = gtk_widget_get_first_child(state->flow)) != NULL) {
+    state->preview_gen++;
+    state->preview_button = NULL;
+    GtkWidget *child = gtk_widget_get_first_child(state->flow);
+    while (child != NULL) {
+        GtkWidget *next = gtk_widget_get_next_sibling(child);
+        preview_restore(child);
         gtk_flow_box_remove(GTK_FLOW_BOX(state->flow), child);
+        child = next;
     }
 }
 
@@ -126,6 +136,203 @@ static void on_thumb_clicked(GtkButton *button, gpointer user_data) {
     }
 }
 
+static gboolean is_video_path(const char *path);
+
+static void preview_restore(GtkWidget *button) {
+    if (button == NULL) {
+        return;
+    }
+    gpointer timeout_id = g_object_get_data(G_OBJECT(button), "clip-timeout");
+    if (timeout_id != NULL) {
+        g_source_remove(GPOINTER_TO_UINT(timeout_id));
+        g_object_set_data(G_OBJECT(button), "clip-timeout", NULL);
+    }
+    g_object_set_data(G_OBJECT(button), "clip-iter", NULL);
+    g_object_set_data(G_OBJECT(button), "clip-anim", NULL);
+    GtkWidget *slot = g_object_get_data(G_OBJECT(button), "slot");
+    GtkWidget *clip = g_object_get_data(G_OBJECT(button), "clip-picture");
+    if (slot != NULL && clip != NULL && gtk_widget_get_parent(clip) == slot) {
+        gtk_box_remove(GTK_BOX(slot), clip);
+    }
+    g_object_set_data(G_OBJECT(button), "clip-picture", NULL);
+    if (slot == NULL) {
+        return;
+    }
+    GtkWidget *still = g_object_get_data(G_OBJECT(button), "still");
+    if (still != NULL && gtk_widget_get_parent(still) == NULL) {
+        gtk_box_append(GTK_BOX(slot), still);
+        g_object_set_data(G_OBJECT(button), "still", NULL);
+    }
+}
+
+static gboolean preview_tick(gpointer data) {
+    GtkWidget *button = data;
+    GdkPixbufAnimationIter *iter = g_object_get_data(G_OBJECT(button), "clip-iter");
+    GtkWidget *picture = g_object_get_data(G_OBJECT(button), "clip-picture");
+    if (iter == NULL || picture == NULL) {
+        return G_SOURCE_REMOVE;
+    }
+    gdk_pixbuf_animation_iter_advance(iter, NULL);
+    gtk_picture_set_pixbuf(GTK_PICTURE(picture), gdk_pixbuf_animation_iter_get_pixbuf(iter));
+    int delay = gdk_pixbuf_animation_iter_get_delay_time(iter);
+    if (delay < 20) {
+        delay = 125;
+    }
+    guint next = g_timeout_add(delay, preview_tick, button);
+    g_object_set_data(G_OBJECT(button), "clip-timeout", GUINT_TO_POINTER(next));
+    return G_SOURCE_REMOVE;
+}
+
+static void preview_show(AppState *state, GtkWidget *button, const char *path) {
+    GtkWidget *slot = g_object_get_data(G_OBJECT(button), "slot");
+    if (slot == NULL || path == NULL) {
+        return;
+    }
+    GError *error = NULL;
+    GdkPixbufAnimation *anim = gdk_pixbuf_animation_new_from_file(path, &error);
+    if (anim == NULL) {
+        g_autofree char *message = g_strdup_printf("No se pudo leer el clip: %s", error->message);
+        set_status(state, message);
+        g_clear_error(&error);
+        return;
+    }
+    GdkPixbufAnimationIter *iter = gdk_pixbuf_animation_get_iter(anim, NULL);
+    GtkWidget *child = gtk_widget_get_first_child(slot);
+    if (child != NULL && child != g_object_get_data(G_OBJECT(button), "clip-picture")) {
+        g_object_ref(child);
+        gtk_box_remove(GTK_BOX(slot), child);
+        g_object_set_data_full(G_OBJECT(button), "still", child, g_object_unref);
+    }
+    GtkWidget *picture = gtk_picture_new_for_pixbuf(gdk_pixbuf_animation_iter_get_pixbuf(iter));
+    gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
+    gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
+    gtk_widget_set_hexpand(picture, TRUE);
+    gtk_widget_set_vexpand(picture, TRUE);
+    gtk_box_append(GTK_BOX(slot), picture);
+    g_object_set_data_full(G_OBJECT(button), "clip-anim", anim, g_object_unref);
+    g_object_set_data_full(G_OBJECT(button), "clip-iter", iter, g_object_unref);
+    g_object_set_data(G_OBJECT(button), "clip-picture", picture);
+    int delay = gdk_pixbuf_animation_iter_get_delay_time(iter);
+    if (delay < 20) {
+        delay = 125;
+    }
+    guint timeout_id = g_timeout_add(delay, preview_tick, button);
+    g_object_set_data(G_OBJECT(button), "clip-timeout", GUINT_TO_POINTER(timeout_id));
+    state->preview_button = button;
+}
+
+typedef struct {
+    AppState *state;
+    GtkWidget *window;
+    GtkWidget *button;
+    guint gen;
+    char *path;
+    char *error;
+} PreviewJob;
+
+static gboolean preview_done(gpointer data) {
+    PreviewJob *job = data;
+    AppState *state = job->state;
+    if (state != NULL && !state->closing && job->gen == state->preview_gen && GTK_IS_WIDGET(job->button)) {
+        if (job->path != NULL) {
+            preview_show(state, job->button, job->path);
+        } else if (job->error != NULL) {
+            set_status(state, job->error);
+        }
+    }
+    g_object_unref(job->button);
+    g_object_unref(job->window);
+    g_free(job->path);
+    g_free(job->error);
+    g_free(job);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer preview_thread(gpointer data) {
+    PreviewJob *job = data;
+    SearchHit *hit = g_object_get_data(G_OBJECT(job->button), "hit");
+    GError *error = NULL;
+    char *path = NULL;
+    if (hit != NULL) {
+        path = gtklip_preview_ensure(job->state->cache_dir, hit->file_path, hit->timestamp_seconds, &error);
+    }
+    job->path = path;
+    job->error = error != NULL ? g_strdup(error->message) : NULL;
+    g_clear_error(&error);
+    g_idle_add(preview_done, job);
+    return NULL;
+}
+
+static void on_result_enter(GtkEventControllerMotion *controller, double x, double y, gpointer user_data) {
+    (void)x;
+    (void)y;
+    AppState *state = user_data;
+    GtkWidget *button = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+    SearchHit *hit = g_object_get_data(G_OBJECT(button), "hit");
+    if (hit == NULL || !is_video_path(hit->file_path) || state->cache_dir == NULL) {
+        return;
+    }
+    if (state->preview_button == button) {
+        return;
+    }
+    preview_restore(state->preview_button);
+    state->preview_button = NULL;
+    state->preview_gen++;
+
+    g_autofree char *cached = gtklip_preview_path(state->cache_dir, hit->file_path, hit->timestamp_seconds);
+    if (g_file_test(cached, G_FILE_TEST_IS_REGULAR)) {
+        preview_show(state, button, cached);
+        return;
+    }
+
+    PreviewJob *job = g_new0(PreviewJob, 1);
+    job->state = state;
+    job->window = g_object_ref(state->window);
+    job->button = g_object_ref(button);
+    job->gen = state->preview_gen;
+    GThread *thread = g_thread_new("gtklip-preview", preview_thread, job);
+    g_thread_unref(thread);
+}
+
+static gboolean pointer_inside_widget(GtkWidget *widget) {
+    GtkNative *native = gtk_widget_get_native(widget);
+    if (native == NULL) {
+        return FALSE;
+    }
+    GdkSurface *surface = gtk_native_get_surface(native);
+    if (surface == NULL) {
+        return FALSE;
+    }
+    GdkDevice *pointer = gdk_seat_get_pointer(gdk_display_get_default_seat(gdk_surface_get_display(surface)));
+    if (pointer == NULL) {
+        return FALSE;
+    }
+    double sx = 0;
+    double sy = 0;
+    gdk_surface_get_device_position(surface, pointer, &sx, &sy, NULL);
+    graphene_point_t surface_pt = GRAPHENE_POINT_INIT((float)sx, (float)sy);
+    graphene_point_t widget_pt;
+    if (!gtk_widget_compute_point(GTK_WIDGET(native), widget, &surface_pt, &widget_pt)) {
+        return FALSE;
+    }
+    return gtk_widget_contains(widget, widget_pt.x, widget_pt.y);
+}
+
+static void on_result_leave(GtkEventControllerMotion *controller, gpointer user_data) {
+    AppState *state = user_data;
+    GtkWidget *button = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+    if (pointer_inside_widget(button)) {
+        return;
+    }
+    if (state->preview_button != button) {
+        state->preview_gen++;
+        return;
+    }
+    state->preview_gen++;
+    preview_restore(button);
+    state->preview_button = NULL;
+}
+
 static void show_hits(AppState *state, GPtrArray *hits) {
     clear_results(state);
     if (hits == NULL || hits->len == 0) {
@@ -151,13 +358,17 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         }
 
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+        GtkWidget *slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+        gtk_widget_set_size_request(slot, 176, 132);
         if (hit->thumbnail_path != NULL) {
             GtkWidget *picture = gtk_picture_new_for_filename(hit->thumbnail_path);
             gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
             gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-            gtk_widget_set_size_request(picture, 176, 132);
-            gtk_box_append(GTK_BOX(box), picture);
+            gtk_widget_set_hexpand(picture, TRUE);
+            gtk_widget_set_vexpand(picture, TRUE);
+            gtk_box_append(GTK_BOX(slot), picture);
         }
+        gtk_box_append(GTK_BOX(box), slot);
 
         GtkWidget *label = gtk_label_new(caption);
         gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
@@ -171,8 +382,15 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         gtk_widget_set_tooltip_text(button, tip);
         gtk_widget_set_halign(button, GTK_ALIGN_START);
         gtk_widget_set_valign(button, GTK_ALIGN_START);
+        g_object_set_data(G_OBJECT(button), "slot", slot);
         g_object_set_data_full(G_OBJECT(button), "hit", hit, (GDestroyNotify)search_hit_free);
         g_signal_connect(button, "clicked", G_CALLBACK(on_thumb_clicked), state);
+        if (is_video_path(hit->file_path)) {
+            GtkEventController *motion = gtk_event_controller_motion_new();
+            g_signal_connect(motion, "enter", G_CALLBACK(on_result_enter), state);
+            g_signal_connect(motion, "leave", G_CALLBACK(on_result_leave), state);
+            gtk_widget_add_controller(button, motion);
+        }
         gtk_flow_box_insert(GTK_FLOW_BOX(state->flow), button, -1);
         hits->pdata[i] = NULL;
     }
@@ -231,7 +449,7 @@ static gboolean suffix_is(const char *path, const char *ext) {
     return g_ascii_strcasecmp(base + name_len - ext_len, ext) == 0;
 }
 
-static gboolean is_file_path(const char *path) {
+static gboolean is_video_path(const char *path) {
     return suffix_is(path, ".mp4") || suffix_is(path, ".mkv") || suffix_is(path, ".webm");
 }
 
@@ -256,7 +474,7 @@ static gpointer process_selected_thread(gpointer data) {
     GPtrArray *picked = state->picked;
     state->picked = NULL;
     int job = state->job;
-    GPtrArray *videos = paths_matching(picked, is_file_path);
+    GPtrArray *videos = paths_matching(picked, is_video_path);
     GError *error = NULL;
     gboolean ok = TRUE;
     gboolean indexed = FALSE;
@@ -569,7 +787,7 @@ static void on_videos_response(GtkNativeDialog *dialog, int response, gpointer u
             GFile *file = g_list_model_get_item(files, i);
             char *path = g_file_get_path(file);
             g_object_unref(file);
-            if (path == NULL || (!is_file_path(path) && !is_audio_path(path)) || g_hash_table_contains(seen, path)) {
+            if (path == NULL || (!is_video_path(path) && !is_audio_path(path)) || g_hash_table_contains(seen, path)) {
                 g_free(path);
                 continue;
             }
@@ -656,6 +874,16 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
     (void)widget;
     AppState *state = user_data;
     state->closing = TRUE;
+    state->preview_gen++;
+    if (state->flow != NULL) {
+        GtkWidget *child = gtk_widget_get_first_child(state->flow);
+        while (child != NULL) {
+            GtkWidget *next = gtk_widget_get_next_sibling(child);
+            preview_restore(child);
+            child = next;
+        }
+    }
+    state->preview_button = NULL;
     if (state->poll_id != 0) {
         g_source_remove(state->poll_id);
         state->poll_id = 0;
