@@ -26,6 +26,9 @@ typedef struct {
     GtkWidget *status;
     GtkWidget *progress;
     GtkWidget *flow;
+    GtkWidget *results_scroll;
+    int results_width;
+    guint results_tick;
 
     GtklipDb *db;
     ClipVision *vision;
@@ -82,24 +85,52 @@ static void set_status(AppState *state, const char *text) {
     gtk_label_set_text(GTK_LABEL(state->status), text);
 }
 
+enum { CARD_W = 240, CARD_H = 180 };
+
+/* GIF frames from ffmpeg come out with alpha. copy_area refuses a different channel count and would leave the black canvas. */
+static GdkPixbuf *flatten_rgb(GdkPixbuf *src) {
+    if (src == NULL) {
+        return NULL;
+    }
+    if (!gdk_pixbuf_get_has_alpha(src) && gdk_pixbuf_get_colorspace(src) == GDK_COLORSPACE_RGB &&
+        gdk_pixbuf_get_bits_per_sample(src) == 8 && gdk_pixbuf_get_n_channels(src) == 3) {
+        return g_object_ref(src);
+    }
+    int w = gdk_pixbuf_get_width(src);
+    int h = gdk_pixbuf_get_height(src);
+    if (w <= 0 || h <= 0) {
+        return NULL;
+    }
+    GdkPixbuf *rgb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h);
+    if (rgb == NULL) {
+        return NULL;
+    }
+    gdk_pixbuf_fill(rgb, 0x000000ff);
+    gdk_pixbuf_composite(src, rgb, 0, 0, w, h, 0.0, 0.0, 1.0, 1.0, GDK_INTERP_NEAREST, 255);
+    return rgb;
+}
+
 static GdkPixbuf *fit_cover(GdkPixbuf *src, int dst_w, int dst_h) {
     GdkPixbuf *canvas = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, dst_w, dst_h);
     if (canvas == NULL) {
         return NULL;
     }
     gdk_pixbuf_fill(canvas, 0x000000ff);
-    if (src == NULL) {
+    GdkPixbuf *opaque = flatten_rgb(src);
+    if (opaque == NULL) {
         return canvas;
     }
-    int sw = gdk_pixbuf_get_width(src);
-    int sh = gdk_pixbuf_get_height(src);
+    int sw = gdk_pixbuf_get_width(opaque);
+    int sh = gdk_pixbuf_get_height(opaque);
     if (sw <= 0 || sh <= 0) {
+        g_object_unref(opaque);
         return canvas;
     }
     double scale = MAX((double)dst_w / sw, (double)dst_h / sh);
     int nw = MAX(1, (int)(sw * scale + 0.5));
     int nh = MAX(1, (int)(sh * scale + 0.5));
-    GdkPixbuf *scaled = gdk_pixbuf_scale_simple(src, nw, nh, GDK_INTERP_BILINEAR);
+    GdkPixbuf *scaled = gdk_pixbuf_scale_simple(opaque, nw, nh, GDK_INTERP_BILINEAR);
+    g_object_unref(opaque);
     if (scaled == NULL) {
         return canvas;
     }
@@ -245,7 +276,7 @@ static gboolean preview_tick(gpointer data) {
     gdk_pixbuf_animation_iter_advance(iter, NULL);
     GdkPixbuf *frame = gdk_pixbuf_animation_iter_get_pixbuf(iter);
     if (frame != NULL && g_object_get_data(G_OBJECT(button), "clip-iter") != NULL) {
-        GdkPixbuf *fitted = fit_cover(frame, 176, 132);
+        GdkPixbuf *fitted = fit_cover(frame, CARD_W, CARD_H);
         if (fitted != NULL) {
             gtk_picture_set_pixbuf(GTK_PICTURE(picture), fitted);
             g_object_unref(fitted);
@@ -285,7 +316,7 @@ static void preview_show(AppState *state, GtkWidget *button, const char *path) {
         return;
     }
     if (frame != NULL) {
-        GdkPixbuf *fitted = fit_cover(frame, 176, 132);
+        GdkPixbuf *fitted = fit_cover(frame, CARD_W, CARD_H);
         if (fitted != NULL) {
             gtk_picture_set_pixbuf(GTK_PICTURE(picture), fitted);
             g_object_unref(fitted);
@@ -456,17 +487,17 @@ static void show_hits(AppState *state, GPtrArray *hits) {
 
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
         GtkWidget *slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        gtk_widget_set_size_request(slot, 176, 132);
+        gtk_widget_set_size_request(slot, CARD_W, CARD_H);
         GdkPixbuf *source = NULL;
         if (hit->thumbnail_path != NULL) {
             source = gdk_pixbuf_new_from_file(hit->thumbnail_path, NULL);
         }
-        GdkPixbuf *still = fit_cover(source, 176, 132);
+        GdkPixbuf *still = fit_cover(source, CARD_W, CARD_H);
         if (source != NULL) {
             g_object_unref(source);
         }
         GtkWidget *picture = gtk_picture_new_for_pixbuf(still);
-        gtk_widget_set_size_request(picture, 176, 132);
+        gtk_widget_set_size_request(picture, CARD_W, CARD_H);
         gtk_picture_set_can_shrink(GTK_PICTURE(picture), FALSE);
         gtk_box_append(GTK_BOX(slot), picture);
         gtk_box_append(GTK_BOX(box), slot);
@@ -475,15 +506,15 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
         gtk_label_set_wrap(GTK_LABEL(label), TRUE);
         gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
-        gtk_label_set_max_width_chars(GTK_LABEL(label), 22);
-        gtk_label_set_width_chars(GTK_LABEL(label), 22);
+        gtk_label_set_max_width_chars(GTK_LABEL(label), 28);
+        gtk_label_set_width_chars(GTK_LABEL(label), 28);
         gtk_label_set_lines(GTK_LABEL(label), 3);
         gtk_box_append(GTK_BOX(box), label);
 
         GtkWidget *button = gtk_button_new();
         gtk_button_set_child(GTK_BUTTON(button), box);
         gtk_widget_set_tooltip_text(button, tip);
-        gtk_widget_set_halign(button, GTK_ALIGN_START);
+        gtk_widget_set_halign(button, GTK_ALIGN_CENTER);
         gtk_widget_set_valign(button, GTK_ALIGN_START);
         g_object_set_data(G_OBJECT(button), "slot", slot);
         g_object_set_data_full(G_OBJECT(button), "still", still, g_object_unref);
@@ -503,6 +534,7 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         g_strdup_printf("%u resultados %s.", hits->len, search_kind_label(state->search_mode));
     set_status(state, message);
     g_ptr_array_free(hits, TRUE);
+    state->results_width = 0;
 }
 
 static void refresh_idle_status(AppState *state) {
@@ -1144,10 +1176,63 @@ static void on_select_clicked(GtkButton *button, gpointer user_data) {
     open_file_picker(state);
 }
 
+static void sync_result_columns(AppState *state) {
+    if (state->results_scroll == NULL || state->flow == NULL) {
+        return;
+    }
+    int width = gtk_widget_get_width(state->results_scroll);
+    if (width < 32) {
+        return;
+    }
+    /* Natural width of the button, not the allocated flow-box child.
+       The child grows to the row and that measurement collapses the grid to one column. */
+    int card = CARD_W + 18;
+    GtkWidget *flow_child = gtk_widget_get_first_child(state->flow);
+    GtkWidget *button = flow_child != NULL ? gtk_widget_get_first_child(flow_child) : NULL;
+    if (button != NULL) {
+        int nat = 0;
+        gtk_widget_measure(button, GTK_ORIENTATION_HORIZONTAL, -1, NULL, &nat, NULL, NULL);
+        if (nat > 2 && nat < width) {
+            card = nat;
+        }
+    }
+    int spacing = 8;
+    int cols = (width + spacing) / (card + spacing);
+    if (cols < 1) {
+        cols = 1;
+    }
+    int used = cols * card + (cols - 1) * spacing;
+    if (used > width && cols > 1) {
+        cols--;
+        used = cols * card + (cols - 1) * spacing;
+    }
+    int side = MAX(0, (width - used) / 2);
+    if (width == state->results_width && side == gtk_widget_get_margin_start(state->flow) &&
+        gtk_flow_box_get_max_children_per_line(GTK_FLOW_BOX(state->flow)) == (guint)cols) {
+        return;
+    }
+    state->results_width = width;
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(state->flow), 1);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(state->flow), (guint)cols);
+    gtk_widget_set_margin_start(state->flow, side);
+    gtk_widget_set_margin_end(state->flow, side);
+}
+
+static gboolean results_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
+    (void)widget;
+    (void)clock;
+    sync_result_columns(user_data);
+    return G_SOURCE_CONTINUE;
+}
+
 static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
     (void)widget;
     AppState *state = user_data;
     state->closing = TRUE;
+    if (state->results_tick != 0 && state->results_scroll != NULL) {
+        gtk_widget_remove_tick_callback(state->results_scroll, state->results_tick);
+        state->results_tick = 0;
+    }
     preview_disarm(state);
     state->preview_button = NULL;
     if (state->flow != NULL) {
@@ -1279,16 +1364,18 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(state->flow), FALSE);
     gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(state->flow), 8);
     gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(state->flow), 8);
-    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(state->flow), 2);
-    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(state->flow), 6);
-    gtk_widget_set_halign(state->flow, GTK_ALIGN_START);
+    gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(state->flow), 1);
+    gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(state->flow), 4);
+    gtk_widget_set_halign(state->flow, GTK_ALIGN_FILL);
+    gtk_widget_set_hexpand(state->flow, TRUE);
     gtk_widget_set_valign(state->flow, GTK_ALIGN_START);
 
-    GtkWidget *scrolled = gtk_scrolled_window_new();
-    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(scrolled), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scrolled), state->flow);
-    gtk_widget_set_vexpand(scrolled, TRUE);
-    gtk_box_append(GTK_BOX(root), scrolled);
+    state->results_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(state->results_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(state->results_scroll), state->flow);
+    gtk_widget_set_vexpand(state->results_scroll, TRUE);
+    gtk_box_append(GTK_BOX(root), state->results_scroll);
+    state->results_tick = gtk_widget_add_tick_callback(state->results_scroll, results_tick, state, NULL);
     gtk_window_set_child(GTK_WINDOW(window), root);
 
     if (state->db == NULL) {
