@@ -1,6 +1,6 @@
 # gtklip
 
-App de escritorio para indexar videos y audios locales y buscar escenas con una descripción en texto. De cada video guarda el primer frame, uno en cada corte de escena y otro si pasaron 2 segundos desde el último. Cada uno se convierte en un embedding CLIP (ViT-B/32) y, al buscar, se compara esa frase contra todos los frames guardados. La frase puede estar en español u otros idiomas: el encoder de texto es multilingüe y vive en el mismo espacio de 512 dimensiones que la visión. El audio, de un video o de una grabación, se transcribe con Whisper y se busca por las palabras dichas.
+App de escritorio para indexar videos y audios locales y buscar escenas. De cada video guarda el primer frame, uno en cada corte de escena y otro si pasaron 2 segundos desde el último. Cada uno se convierte en un embedding CLIP (ViT-B/32). Una búsqueda por frase o por una imagen de referencia compara ese embedding contra los frames guardados. La frase puede estar en español u otros idiomas: el encoder de texto es multilingüe y vive en el mismo espacio de 512 dimensiones que la visión. El audio, de un video o de una grabación, se transcribe con Whisper y se busca por las palabras dichas.
 
 La interfaz es GTK 4. La inferencia corre con ONNX Runtime en C. No se entrena nada.
 
@@ -17,6 +17,28 @@ sudo apt install build-essential meson pkg-config libgtk-4-dev libgdk-pixbuf-2.0
 ONNX Runtime no viene en Debian 12. El script de abajo baja el paquete oficial de Linux x64.
 
 Hace falta un reproductor para abrir el resultado en el timestamp. Se prueba `mpv`, después `vlc`, y si ninguno está, `xdg-open` (abre el archivo desde el principio).
+
+## Requisitos
+
+No salen de la notación O. Buscar por frames o por imagen es una pasada de red y después un coseno por cada frame guardado: O(N) con vectores de 512 floats. Con 5 a 20 videos, N queda en cientos o unos pocos miles y ese recorrido son milisegundos. El procesador lo fija el costo de una pasada, que esa notación no dice. La RAM la fija qué modelo está cargado, no cuántos frames hay.
+
+ONNX Runtime y Whisper usan todos los hilos lógicos. Más núcleos bajan el tiempo. No bajan la memoria.
+
+| Uso | Qué entra en memoria | Después |
+| --- | --- | --- |
+| Buscar por una frase | `mclip-text.onnx`, 515 MB en disco | se queda el resto de la sesión |
+| Buscar por una imagen, o indexar frames | `clip-vision.onnx`, 336 MB en disco | se queda el resto de la sesión |
+| Buscar lo que se dijo | la tabla FTS, sin red | — |
+| Transcribir | `ggml-base.bin`, 142 MB en disco, más un tramo de 10 minutos (~38 MB) | se cierra al terminar ese trabajo |
+| Frames y texto en el mismo trabajo | la visión sigue cargada y encima entra Whisper | es el pico |
+
+El archivo es un piso. La sesión de ONNX Runtime pesa más y en esta máquina no se midió el RSS. `clip-text.onnx` (243 MB) se baja con el resto y la app no lo carga. En disco, `models/` ocupa cerca de 1,3 GB.
+
+**Mínimo:** 2 núcleos x86-64, 4 GB de RAM y unos 2 GB libres en disco. Alcanza para buscar o para indexar de a un modelo si el escritorio está liviano. En 2 núcleos un frame deja de ser una fracción de segundo. No está medido en un Celeron. El binario es el ONNX Runtime 1.32 oficial de Linux x64: un CPU anterior al conjunto de instrucciones de ese paquete puede fallar al armar la sesión.
+
+**Recomendado:** 4 núcleos o más y 8 GB de RAM. Ahí el trabajo de frames y texto no compite con el escritorio, porque la visión no se descarga antes de Whisper. En el Ryzen 5 5600G de desarrollo (6 núcleos, 12 hilos, 14 GB), el test `semantic` indexó dos videos de 4 segundos, 8 frames en total, cargó el modelo y ordenó las consultas en unos 4 segundos. No hay una medición aislada por frame.
+
+No usa GPU.
 
 ## Modelos
 
@@ -73,7 +95,7 @@ La base queda en `$XDG_DATA_HOME/gtklip/index.sqlite` (normalmente `~/.local/sha
 4. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca.
 5. Al lado del campo hay tres modos. **Frames** busca escenas por una frase. **Texto** busca las palabras que se dijeron. **Imagen** abre un archivo (JPEG, PNG, WebP, GIF o BMP), lo embebe una vez con el mismo modelo de visión de los frames y ordena las escenas por coseno. Escribir en el campo vuelve a Frames. Pasar el mouse sobre un resultado de video muestra 2,5 segundos desde ese instante, en un GIF de 320 px. El click abre el archivo en ese timestamp. Antes de armar esa lista, cada ruta de `files` se mira en disco. Si el archivo ya no está, se borran sus frames, su transcripción, esa fila y los JPEG de la caché. Un archivo que sigue ahí no se toca, y la lista sigue teniendo como máximo 48 resultados.
 
-Está pensado para una selección chica, del orden de 5 a 20 videos de unos minutos, o para grabaciones largas transcritas de a un archivo. En CPU, ViT-B/32 tarda una fracción de segundo por frame. Una hora de audio con el modelo `base` lleva unos minutos.
+Está pensado para una selección chica, del orden de 5 a 20 videos de unos minutos, o para grabaciones largas transcritas de a un archivo. En el Ryzen de desarrollo, ViT-B/32 tarda una fracción de segundo por frame. Una hora de audio con el modelo `base` lleva unos minutos. El mínimo y lo recomendado están en [Requisitos](#requisitos).
 
 ## Base de datos
 
@@ -109,7 +131,7 @@ Un frame de visión.
 | `embedding` | BLOB | 512 float32, ya normalizados L2 |
 | `thumbnail_path` | TEXT | JPEG en `$XDG_CACHE_HOME/gtklip/frames/` |
 
-Al buscar por imagen se leen todas las filas, se compara el coseno contra el embedding de la frase y se ordena de mayor a menor.
+Frames e Imagen leen todas las filas y ordenan por coseno. Frames embebe la frase. Imagen embebe el archivo elegido.
 
 ### `meta`
 
