@@ -4,6 +4,8 @@
 #include "indexer/db.h"
 #include "indexer/missing.h"
 #include "indexer/pipeline.h"
+#include "indexer/cut.h"
+#include "indexer/media_info.h"
 #include "indexer/preview.h"
 #include "indexer/transcribe.h"
 #include "inference/mclip_text.h"
@@ -65,6 +67,12 @@ typedef struct {
     guint preview_gen;
     guint preview_wait_id;
     GtkWidget *preview_button;
+    GThread *cut_thread;
+    gpointer cut_job;
+    guint cut_pulse;
+    GCancellable *cut_cancel;
+    gboolean allow_close;
+    GtkWidget *close_dialog;
     gboolean preview_adjusting;
 } AppState;
 
@@ -227,6 +235,275 @@ static void on_thumb_clicked(GtkButton *button, gpointer user_data) {
     if (hit != NULL) {
         open_video(state, hit);
     }
+}
+
+typedef struct {
+    GMutex mu;
+    AppState *state;
+    char *source;
+    char *dest;
+    double start;
+    double duration;
+    gboolean until_end;
+    gboolean ok;
+    char *error;
+    GCancellable *cancel;
+} CutJob;
+
+typedef struct {
+    AppState *state;
+    char *source;
+    double start;
+    double duration;
+    gboolean until_end;
+} CutSave;
+
+static char *cut_suggested_name(const char *source, double start, double duration, gboolean until_end) {
+    g_autofree char *base = g_path_get_basename(source);
+    const char *ext = "mp4";
+    char *dot = strrchr(base, '.');
+    if (dot != NULL && dot != base) {
+        ext = dot + 1;
+        *dot = '\0';
+    }
+    int from = (int)(start + 0.5);
+    g_autoptr(GString) stamp = g_string_new(NULL);
+    if (from >= 3600) {
+        g_string_append_printf(stamp, "%dh", from / 3600);
+    }
+    if (from >= 60) {
+        g_string_append_printf(stamp, "%dm", (from % 3600) / 60);
+    }
+    g_string_append_printf(stamp, "%ds", from % 60);
+    if (until_end) {
+        return g_strdup_printf("%s_desde-%s.%s", base, stamp->str, ext);
+    }
+    int span = (int)(duration + 0.5);
+    return g_strdup_printf("%s_desde-%s_%ds.%s", base, stamp->str, span, ext);
+}
+
+static gboolean cut_pulse_cb(gpointer data) {
+    AppState *state = data;
+    if (state->closing || state->cut_job == NULL) {
+        state->cut_pulse = 0;
+        return G_SOURCE_REMOVE;
+    }
+    gtk_widget_set_visible(state->progress, TRUE);
+    gtk_progress_bar_pulse(GTK_PROGRESS_BAR(state->progress));
+    return G_SOURCE_CONTINUE;
+}
+
+static gboolean cut_done(gpointer data) {
+    CutJob *job = data;
+    g_mutex_lock(&job->mu);
+    AppState *state = job->state;
+    if (state != NULL) {
+        state->cut_job = NULL;
+        g_clear_object(&state->cut_cancel);
+        if (state->cut_thread != NULL) {
+            g_thread_unref(state->cut_thread);
+            state->cut_thread = NULL;
+        }
+        if (state->cut_pulse != 0) {
+            g_source_remove(state->cut_pulse);
+            state->cut_pulse = 0;
+        }
+        if (!state->closing && state->thread == NULL) {
+            gtk_widget_set_visible(state->progress, FALSE);
+        }
+        if (!state->closing) {
+            if (job->ok) {
+                g_autofree char *base = g_path_get_basename(job->dest);
+                g_autofree char *message = g_strdup_printf("Corte guardado: %s", base);
+                set_status(state, message);
+            } else {
+                set_status(state, job->error != NULL ? job->error : "No se pudo cortar.");
+            }
+        }
+    }
+    g_mutex_unlock(&job->mu);
+    g_mutex_clear(&job->mu);
+    g_clear_object(&job->cancel);
+    g_free(job->source);
+    g_free(job->dest);
+    g_free(job->error);
+    g_free(job);
+    return G_SOURCE_REMOVE;
+}
+
+static gpointer cut_thread(gpointer data) {
+    CutJob *job = data;
+    GError *error = NULL;
+    gboolean ok = gtklip_cut_copy(job->source, job->dest, job->start, job->duration, job->until_end, job->cancel, &error);
+    job->ok = ok;
+    job->error = error != NULL ? g_strdup(error->message) : NULL;
+    g_clear_error(&error);
+    g_idle_add(cut_done, job);
+    return NULL;
+}
+
+static void start_cut(AppState *state, const char *source, const char *dest, double start, double duration,
+                      gboolean until_end) {
+    if (state->thread != NULL || state->cut_job != NULL) {
+        set_status(state, "Esperá a que termine el trabajo en curso.");
+        return;
+    }
+    CutJob *job = g_new0(CutJob, 1);
+    g_mutex_init(&job->mu);
+    job->state = state;
+    job->source = g_strdup(source);
+    job->dest = g_strdup(dest);
+    job->start = start;
+    job->duration = duration;
+    job->until_end = until_end;
+    job->cancel = g_cancellable_new();
+    state->cut_cancel = g_object_ref(job->cancel);
+    state->cut_job = job;
+    set_status(state, "Cortando…");
+    gtk_widget_set_visible(state->progress, TRUE);
+    state->cut_pulse = g_timeout_add(100, cut_pulse_cb, state);
+    state->cut_thread = g_thread_new("gtklip-cut", cut_thread, job);
+}
+
+static void on_cut_save_response(GtkNativeDialog *dialog, int response, gpointer user_data) {
+    CutSave *save = user_data;
+    if (response == GTK_RESPONSE_ACCEPT && save->state != NULL && !save->state->closing) {
+        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        char *dest = file != NULL ? g_file_get_path(file) : NULL;
+        if (file != NULL) {
+            g_object_unref(file);
+        }
+        if (dest == NULL) {
+            set_status(save->state, "No se pudo usar la ruta elegida.");
+        } else {
+            start_cut(save->state, save->source, dest, save->start, save->duration, save->until_end);
+            g_free(dest);
+        }
+    }
+    gtk_native_dialog_destroy(dialog);
+    g_free(save->source);
+    g_free(save);
+}
+
+static void open_cut_save(AppState *state, const char *source, double start, double duration, gboolean until_end) {
+    CutSave *save = g_new0(CutSave, 1);
+    save->state = state;
+    save->source = g_strdup(source);
+    save->start = start;
+    save->duration = duration;
+    save->until_end = until_end;
+    GtkFileChooserNative *native = gtk_file_chooser_native_new(
+        "Guardar el corte", GTK_WINDOW(state->window), GTK_FILE_CHOOSER_ACTION_SAVE, "_Guardar", "_Cancelar");
+    g_autofree char *name = cut_suggested_name(source, start, duration, until_end);
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(native), name);
+    g_autofree char *dir_path = g_path_get_dirname(source);
+    GFile *dir = g_file_new_for_path(dir_path);
+    gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(native), dir, NULL);
+    g_object_unref(dir);
+    gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(native), TRUE);
+    g_signal_connect(native, "response", G_CALLBACK(on_cut_save_response), save);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(native));
+}
+
+static void on_cut_until_toggled(GtkCheckButton *button, gpointer user_data) {
+    GtkWidget *box = user_data;
+    gboolean until_end = gtk_check_button_get_active(button);
+    for (GtkWidget *child = gtk_widget_get_first_child(box); child != NULL; child = gtk_widget_get_next_sibling(child)) {
+        if (GTK_IS_SPIN_BUTTON(child) || (GTK_IS_CHECK_BUTTON(child) && child != GTK_WIDGET(button))) {
+            gtk_widget_set_sensitive(child, !until_end);
+        }
+    }
+}
+
+static void on_cut_response(GtkDialog *dialog, int response, gpointer user_data) {
+    AppState *state = user_data;
+    if (response == GTK_RESPONSE_ACCEPT && state != NULL && !state->closing) {
+        const char *source = g_object_get_data(G_OBJECT(dialog), "cut-source");
+        double start = *(double *)g_object_get_data(G_OBJECT(dialog), "cut-start");
+        GtkWidget *amount = g_object_get_data(G_OBJECT(dialog), "cut-amount");
+        GtkWidget *minutes = g_object_get_data(G_OBJECT(dialog), "cut-minutes");
+        GtkWidget *until_end = g_object_get_data(G_OBJECT(dialog), "cut-until");
+        gboolean rest = gtk_check_button_get_active(GTK_CHECK_BUTTON(until_end));
+        double duration = gtk_spin_button_get_value(GTK_SPIN_BUTTON(amount));
+        if (gtk_check_button_get_active(GTK_CHECK_BUTTON(minutes))) {
+            duration *= 60.0;
+        }
+        if (source != NULL) {
+            open_cut_save(state, source, start, duration, rest);
+        }
+    }
+    gtk_window_destroy(GTK_WINDOW(dialog));
+}
+
+static void open_cut_dialog(AppState *state, const SearchHit *hit) {
+    if (state->thread != NULL || state->cut_job != NULL) {
+        set_status(state, "Esperá a que termine el trabajo en curso.");
+        return;
+    }
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        "Cortar", GTK_WINDOW(state->window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Cancelar",
+        GTK_RESPONSE_CANCEL, "Elegir destino", GTK_RESPONSE_ACCEPT, NULL);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_margin_top(box, 12);
+    gtk_widget_set_margin_bottom(box, 12);
+    gtk_widget_set_margin_start(box, 12);
+    gtk_widget_set_margin_end(box, 12);
+
+    g_autofree char *base = g_path_get_basename(hit->file_path);
+    g_autofree char *ts = format_timestamp(hit->timestamp_seconds);
+    GtklipMediaInfo info = {0};
+    gboolean known = gtklip_media_info_read(hit->file_path, &info, NULL);
+    g_autofree char *intro = NULL;
+    if (known && info.duration_seconds > 0.0) {
+        g_autofree char *total = format_timestamp(info.duration_seconds);
+        intro = g_strdup_printf("Desde %s de %s. Dura %s.", ts, base, total);
+    } else {
+        intro = g_strdup_printf("Desde %s de %s.", ts, base);
+    }
+    gtklip_media_info_clear(&info);
+    GtkWidget *label = gtk_label_new(intro);
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 42);
+    gtk_box_append(GTK_BOX(box), label);
+
+    GtkWidget *amount = gtk_spin_button_new_with_range(1, 600, 1);
+    gtk_spin_button_set_value(GTK_SPIN_BUTTON(amount), 30);
+    GtkWidget *seconds = gtk_check_button_new_with_label("Segundos");
+    GtkWidget *minutes = gtk_check_button_new_with_label("Minutos");
+    gtk_check_button_set_group(GTK_CHECK_BUTTON(minutes), GTK_CHECK_BUTTON(seconds));
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(seconds), TRUE);
+    GtkWidget *until_end = gtk_check_button_new_with_label("Hasta el final");
+    g_signal_connect(until_end, "toggled", G_CALLBACK(on_cut_until_toggled), box);
+    gtk_box_append(GTK_BOX(box), amount);
+    gtk_box_append(GTK_BOX(box), seconds);
+    gtk_box_append(GTK_BOX(box), minutes);
+    gtk_box_append(GTK_BOX(box), until_end);
+
+    gtk_box_append(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), box);
+
+    double *start = g_new(double, 1);
+    *start = hit->timestamp_seconds;
+    g_object_set_data_full(G_OBJECT(dialog), "cut-source", g_strdup(hit->file_path), g_free);
+    g_object_set_data_full(G_OBJECT(dialog), "cut-start", start, g_free);
+    g_object_set_data(G_OBJECT(dialog), "cut-amount", amount);
+    g_object_set_data(G_OBJECT(dialog), "cut-minutes", minutes);
+    g_object_set_data(G_OBJECT(dialog), "cut-until", until_end);
+    g_signal_connect(dialog, "response", G_CALLBACK(on_cut_response), state);
+    gtk_widget_show(dialog);
+}
+
+static void on_result_right_click(GtkGestureClick *gesture, int n_press, double x, double y, gpointer user_data) {
+    (void)n_press;
+    (void)x;
+    (void)y;
+    AppState *state = user_data;
+    GtkWidget *button = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+    SearchHit *hit = button != NULL ? g_object_get_data(G_OBJECT(button), "hit") : NULL;
+    if (hit == NULL || hit->file_path == NULL) {
+        return;
+    }
+    open_cut_dialog(state, hit);
 }
 
 static gboolean is_video_path(const char *path);
@@ -521,6 +798,10 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         g_object_set_data_full(G_OBJECT(button), "hit", hit, (GDestroyNotify)search_hit_free);
         g_signal_connect(button, "destroy", G_CALLBACK(on_result_destroy), state);
         g_signal_connect(button, "clicked", G_CALLBACK(on_thumb_clicked), state);
+        GtkGesture *right_click = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(right_click), GDK_BUTTON_SECONDARY);
+        g_signal_connect(right_click, "pressed", G_CALLBACK(on_result_right_click), state);
+        gtk_widget_add_controller(button, GTK_EVENT_CONTROLLER(right_click));
         if (is_video_path(hit->file_path)) {
             GtkEventController *motion = gtk_event_controller_motion_new();
             g_signal_connect(motion, "enter", G_CALLBACK(on_result_enter), state);
@@ -559,15 +840,17 @@ static void refresh_idle_status(AppState *state) {
     }
     gtklip_search_bar_set_enabled(state->search, TRUE);
     int pending = db_transcript_pending_count(state->db);
-    g_autofree char *folder = db_meta_get(state->db, "folder");
     g_autofree char *message = NULL;
     if (pending > 0) {
-        message = g_strdup_printf(
-            "Índice con %d escenas%s%s. El audio de %d video%s todavía no está transcrito.", count,
-            folder != NULL ? " de " : "", folder != NULL ? folder : "", pending, pending == 1 ? "" : "s");
+        message = g_strdup_printf("Hay %d escena%s. Falta el texto de %d video%s.", count, count == 1 ? "" : "s",
+                                  pending, pending == 1 ? "" : "s");
+    } else if (count > 0 && said > 0) {
+        message = g_strdup_printf("Hay %d escena%s y %d frase%s.", count, count == 1 ? "" : "s", said,
+                                  said == 1 ? "" : "s");
+    } else if (count > 0) {
+        message = g_strdup_printf("Hay %d escena%s.", count, count == 1 ? "" : "s");
     } else {
-        message = g_strdup_printf("Índice con %d escenas y %d frases%s%s. Elegí Frames, Texto o Imagen.", count, said,
-                                  folder != NULL ? " de " : "", folder != NULL ? folder : "");
+        message = g_strdup_printf("Hay %d frase%s.", said, said == 1 ? "" : "s");
     }
     set_status(state, message);
 }
@@ -1042,14 +1325,14 @@ static void on_videos_response(GtkNativeDialog *dialog, int response, gpointer u
             }
             state->picked = paths;
             GtkWidget *choice = gtk_dialog_new_with_buttons(
-                "Qué generar", GTK_WINDOW(state->window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+                "Elegí que generar", GTK_WINDOW(state->window), GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
                 "Solo frames", JOB_FRAMES, "Solo texto", JOB_TEXT, "Frames y texto", JOB_BOTH, "Cancelar",
                 GTK_RESPONSE_CANCEL, NULL);
             GtkWidget *label = gtk_label_new(
                 "Solo frames: cuando importa cómo se ve la escena y no lo que se dice, o cuando el audio de ese "
-                "archivo ya está transcrito. No corre Whisper.\n\n"
-                "Solo texto: grabaciones largas, clases, reuniones o un audio sin imagen. La búsqueda encuentra "
-                "palabras dichas. No recalcula las imágenes.\n\n"
+                "archivo ya está transcrito. \n\n"
+                "Solo texto: grabaciones largas, clases, reuniones. La búsqueda encuentra "
+                "palabras dichas.\n\n"
                 "Frames y texto: el video importa por la imagen y por lo que se escucha. Es la opción más lenta.\n\n"
                 "Un archivo de audio no tiene frames.");
             gtk_label_set_wrap(GTK_LABEL(label), TRUE);
@@ -1218,6 +1501,58 @@ static void sync_result_columns(AppState *state) {
     gtk_widget_set_margin_end(state->flow, side);
 }
 
+static gboolean work_in_progress(const AppState *state) {
+    return state->thread != NULL || state->cut_job != NULL || state->cut_thread != NULL;
+}
+
+static void on_close_confirm(GtkDialog *dialog, int response, gpointer user_data) {
+    AppState *state = user_data;
+    state->close_dialog = NULL;
+    gtk_window_destroy(GTK_WINDOW(dialog));
+    if (response != GTK_RESPONSE_ACCEPT || state->closing) {
+        return;
+    }
+    if (state->cancel != NULL) {
+        g_cancellable_cancel(state->cancel);
+    }
+    if (state->cut_cancel != NULL) {
+        g_cancellable_cancel(state->cut_cancel);
+    }
+    state->allow_close = TRUE;
+    gtk_window_close(GTK_WINDOW(state->window));
+}
+
+static gboolean on_close_request(GtkWindow *window, gpointer user_data) {
+    AppState *state = user_data;
+    if (state->allow_close || state->closing || !work_in_progress(state)) {
+        return FALSE;
+    }
+    if (state->close_dialog != NULL) {
+        return TRUE;
+    }
+    GtkWidget *dialog = gtk_dialog_new_with_buttons(
+        "Cerrar gtklip", window, GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT, "Seguir", GTK_RESPONSE_CANCEL,
+        "Cerrar", GTK_RESPONSE_ACCEPT, NULL);
+    gtk_dialog_set_default_response(GTK_DIALOG(dialog), GTK_RESPONSE_CANCEL);
+    GtkWidget *close = gtk_dialog_get_widget_for_response(GTK_DIALOG(dialog), GTK_RESPONSE_ACCEPT);
+    if (close != NULL) {
+        gtk_widget_add_css_class(close, "destructive-action");
+    }
+    GtkWidget *label = gtk_label_new("Hay un trabajo en curso. Si cerrás, se interrumpe.");
+    gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(label), 0);
+    gtk_label_set_max_width_chars(GTK_LABEL(label), 36);
+    gtk_widget_set_margin_top(label, 12);
+    gtk_widget_set_margin_bottom(label, 12);
+    gtk_widget_set_margin_start(label, 12);
+    gtk_widget_set_margin_end(label, 12);
+    gtk_box_append(GTK_BOX(gtk_dialog_get_content_area(GTK_DIALOG(dialog))), label);
+    state->close_dialog = dialog;
+    g_signal_connect(dialog, "response", G_CALLBACK(on_close_confirm), state);
+    gtk_widget_show(dialog);
+    return TRUE;
+}
+
 static gboolean results_tick(GtkWidget *widget, GdkFrameClock *clock, gpointer user_data) {
     (void)widget;
     (void)clock;
@@ -1233,6 +1568,25 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
         gtk_widget_remove_tick_callback(state->results_scroll, state->results_tick);
         state->results_tick = 0;
     }
+    if (state->cut_cancel != NULL) {
+        g_cancellable_cancel(state->cut_cancel);
+    }
+    if (state->cut_job != NULL) {
+        CutJob *job = state->cut_job;
+        g_mutex_lock(&job->mu);
+        job->state = NULL;
+        g_mutex_unlock(&job->mu);
+        state->cut_job = NULL;
+    }
+    if (state->cut_pulse != 0) {
+        g_source_remove(state->cut_pulse);
+        state->cut_pulse = 0;
+    }
+    if (state->cut_thread != NULL) {
+        g_thread_join(state->cut_thread);
+        state->cut_thread = NULL;
+    }
+    g_clear_object(&state->cut_cancel);
     preview_disarm(state);
     state->preview_button = NULL;
     if (state->flow != NULL) {
@@ -1301,6 +1655,7 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_window_set_title(GTK_WINDOW(window), "gtklip");
     gtk_window_set_default_size(GTK_WINDOW(window), 1100, 720);
     g_object_set_data_full(G_OBJECT(window), "state", state, state_free);
+    g_signal_connect(window, "close-request", G_CALLBACK(on_close_request), state);
     g_signal_connect(window, "destroy", G_CALLBACK(on_window_destroy), state);
 
     GtkWidget *header = gtk_header_bar_new();

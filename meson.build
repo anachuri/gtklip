@@ -64,6 +64,7 @@ core = files(
   'src/indexer/media_info.c',
   'src/indexer/frame_extractor.c',
   'src/indexer/preview.c',
+  'src/indexer/cut.c',
   'src/indexer/pipeline.c',
   'src/search/cosine_similarity.c',
   'src/search/search.c',
@@ -132,6 +133,14 @@ test_preview = executable(
   dependencies: [glib, pixbuf, libm],
 )
 test('preview', test_preview, suite: 'fast')
+
+test_cut = executable(
+  'test_cut',
+  sources: ['tests/test_cut.c', 'src/common.c', 'src/indexer/cut.c'],
+  include_directories: inc,
+  dependencies: [glib, dependency('gio-2.0'), libm],
+)
+test('cut', test_cut, suite: 'fast')
 
 test_tokenizer = executable(
   'test_tokenizer',

@@ -23,7 +23,7 @@ No se pudo abrir cada repositorio línea por línea. Lo que sigue sale de esas p
 | --- | --- | --- |
 | Buscar con una imagen de referencia, no solo con texto | VideoSeek, rclip, Omoide | Media. El modelo de visión ya embebe un JPEG. Falta la UI para elegir la imagen y comparar ese vector con los frames. |
 | OCR de texto en pantalla | VideoSeek, vgrep, la nota de Cinestar | Alta, y ya está medida en INVESTIGACION-ffmpeg.md. No se reabre acá. |
-| Exportar el tramo a MP4 o a un timeline de edición | VideoSeek | Media para un MP4 con ffmpeg. Alta para XML de Premiere o DaVinci. El clip de preview ya está en el otro documento. |
+| Exportar el tramo a un timeline de edición | VideoSeek | Alta para XML de Premiere o DaVinci. El corte a otro archivo, copiando streams con ffmpeg desde el click derecho, ya está en la app. El clip de preview sigue siendo el GIF del otro documento. |
 | Caption de cada frame con un modelo de visión generativo | clipdex, Cinestar, vgrep | Alta. Es otro modelo, no el CLIP de 512 dimensiones que ya corre. |
 | Varias bibliotecas, presets y una ventana de tiempo absoluta repetida en cada video | VideoSeek | Media. Hoy el índice es una sola base y la búsqueda no filtra por hora del archivo. |
 | Caras y personas ya etiquetadas | Omoide, immich-moments | Alta. Hace falta un detector y una galería de identidades. No hay nada de eso en el código. |
