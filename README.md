@@ -71,7 +71,7 @@ La base queda en `$XDG_DATA_HOME/gtklip/index.sqlite` (normalmente `~/.local/sha
 2. Al cerrar el selector se elige **Solo frames**, **Solo texto** o **Frames y texto**. El diálogo dice cuándo conviene cada una: frames para buscar por la imagen, texto para palabras dichas (incluso una grabación de horas) y las dos cuando importan la escena y lo que se escucha. Un audio no tiene frames: si se pide solo frames, se avisa y no se indexa. Mientras ffmpeg extrae los JPEG o convierte el audio, y durante el primer tramo de Whisper, la barra pulsa: esos pasos no tienen un porcentaje. Al calcular cada embedding, o al terminar un tramo de 10 minutos, pasa a un avance concreto.
 3. Frames y texto se guardan por separado. Elegir los dos corre primero la visión y después el audio de esa misma lista. El resto del índice queda. Si el archivo ya está guardado y no cambió su tamaño ni su fecha, no se vuelve a calcular. Si cambió, se rehace solo ese archivo.
 4. Cuando el índice tiene escenas, el campo de búsqueda se habilita. La búsqueda corre 700 ms después de la última tecla, o al apretar Enter. El campo sigue editable mientras busca.
-5. Una búsqueda devuelve primero los fragmentos donde se dijeron esas palabras y después las escenas parecidas por imagen. Pasar el mouse sobre un resultado de video muestra 2,5 segundos desde ese instante, en un GIF de 320 px. El click abre el archivo en ese timestamp. Antes de armar esa lista, cada ruta de `files` se mira en disco. Si el archivo ya no está, se borran sus frames, su transcripción, esa fila y los JPEG de la caché. Un archivo que sigue ahí no se toca, y la lista sigue teniendo como máximo 48 resultados.
+5. Al lado del campo hay dos modos. **Frames** busca escenas por la imagen. **Texto** busca las palabras que se dijeron. Pasar el mouse sobre un resultado de video muestra 2,5 segundos desde ese instante, en un GIF de 320 px. El click abre el archivo en ese timestamp. Antes de armar esa lista, cada ruta de `files` se mira en disco. Si el archivo ya no está, se borran sus frames, su transcripción, esa fila y los JPEG de la caché. Un archivo que sigue ahí no se toca, y la lista sigue teniendo como máximo 48 resultados.
 
 Está pensado para una selección chica, del orden de 5 a 20 videos de unos minutos, o para grabaciones largas transcritas de a un archivo. En CPU, ViT-B/32 tarda una fracción de segundo por frame. Una hora de audio con el modelo `base` lleva unos minutos.
 
@@ -153,7 +153,7 @@ Tabla virtual FTS5, contenido externo de `transcript_segments`. Indexa solo `tex
 - `transcript_ai`, después de un INSERT, copia `id` y `text`.
 - `transcript_ad`, después de un DELETE, borra esa fila del índice.
 
-La consulta parte la frase en palabras y envuelve cada una en comillas, para que el texto del usuario no entre como operador de FTS. El orden es `bm25` (más bajo es mejor). En la grilla esos resultados van primero, con la cita y la etiqueta “audio”. El puntaje no se mezcla con el coseno de las imágenes: son dos listas, una detrás de la otra.
+La consulta parte la frase en palabras y envuelve cada una en comillas, para que el texto del usuario no entre como operador de FTS. El orden es `bm25` (más bajo es mejor). El modo Texto muestra solo estos resultados, con la cita y la etiqueta “audio”. El modo Frames no consulta esta tabla: ordena los embeddings de imagen por coseno.
 
 ## Tests
 

@@ -100,3 +100,7 @@ GtkWidget *gtklip_search_bar_new(GtklipSearchFunc func, gpointer user_data) {
 void gtklip_search_bar_set_enabled(GtkWidget *entry, gboolean enabled) {
     gtk_widget_set_sensitive(entry, enabled);
 }
+
+void gtklip_search_bar_set_placeholder(GtkWidget *entry, const char *text) {
+    set_placeholder(entry, text);
+}

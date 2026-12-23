@@ -20,6 +20,8 @@ typedef struct {
     GtkWidget *window;
     GtkWidget *select;
     GtkWidget *search;
+    GtkWidget *mode_frames;
+    GtkWidget *mode_text;
     GtkWidget *status;
     GtkWidget *progress;
     GtkWidget *flow;
@@ -50,15 +52,53 @@ typedef struct {
     GPtrArray *hits;
     GPtrArray *picked;
     int job;
+    int search_mode;
+    int worker_mode;
+    gboolean mode_updating;
     GCancellable *cancel;
     guint preview_gen;
+    guint preview_wait_id;
     GtkWidget *preview_button;
+    gboolean preview_adjusting;
 } AppState;
 
 enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3 };
+enum { SEARCH_FRAMES = 0, SEARCH_TEXT = 1 };
 
 static void set_status(AppState *state, const char *text) {
     gtk_label_set_text(GTK_LABEL(state->status), text);
+}
+
+static GdkPixbuf *fit_cover(GdkPixbuf *src, int dst_w, int dst_h) {
+    GdkPixbuf *canvas = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, dst_w, dst_h);
+    if (canvas == NULL) {
+        return NULL;
+    }
+    gdk_pixbuf_fill(canvas, 0x000000ff);
+    if (src == NULL) {
+        return canvas;
+    }
+    int sw = gdk_pixbuf_get_width(src);
+    int sh = gdk_pixbuf_get_height(src);
+    if (sw <= 0 || sh <= 0) {
+        return canvas;
+    }
+    double scale = MAX((double)dst_w / sw, (double)dst_h / sh);
+    int nw = MAX(1, (int)(sw * scale + 0.5));
+    int nh = MAX(1, (int)(sh * scale + 0.5));
+    GdkPixbuf *scaled = gdk_pixbuf_scale_simple(src, nw, nh, GDK_INTERP_BILINEAR);
+    if (scaled == NULL) {
+        return canvas;
+    }
+    int x = MAX(0, (nw - dst_w) / 2);
+    int y = MAX(0, (nh - dst_h) / 2);
+    int cw = MIN(dst_w, gdk_pixbuf_get_width(scaled) - x);
+    int ch = MIN(dst_h, gdk_pixbuf_get_height(scaled) - y);
+    if (cw > 0 && ch > 0) {
+        gdk_pixbuf_copy_area(scaled, x, y, cw, ch, canvas, 0, 0);
+    }
+    g_object_unref(scaled);
+    return canvas;
 }
 
 static char *format_timestamp(double seconds) {
@@ -76,14 +116,23 @@ static char *format_timestamp(double seconds) {
 }
 
 static void preview_restore(GtkWidget *button);
+static void preview_disarm(AppState *state);
+
+static GtkWidget *result_button(GtkWidget *flow_child) {
+    if (GTK_IS_BUTTON(flow_child)) {
+        return flow_child;
+    }
+    GtkWidget *inner = flow_child != NULL ? gtk_widget_get_first_child(flow_child) : NULL;
+    return GTK_IS_BUTTON(inner) ? inner : NULL;
+}
 
 static void clear_results(AppState *state) {
-    state->preview_gen++;
+    preview_disarm(state);
     state->preview_button = NULL;
     GtkWidget *child = gtk_widget_get_first_child(state->flow);
     while (child != NULL) {
         GtkWidget *next = gtk_widget_get_next_sibling(child);
-        preview_restore(child);
+        preview_restore(result_button(child));
         gtk_flow_box_remove(GTK_FLOW_BOX(state->flow), child);
         child = next;
     }
@@ -138,7 +187,7 @@ static void on_thumb_clicked(GtkButton *button, gpointer user_data) {
 
 static gboolean is_video_path(const char *path);
 
-static void preview_restore(GtkWidget *button) {
+static void preview_stop_tick(GtkWidget *button) {
     if (button == NULL) {
         return;
     }
@@ -147,34 +196,52 @@ static void preview_restore(GtkWidget *button) {
         g_source_remove(GPOINTER_TO_UINT(timeout_id));
         g_object_set_data(G_OBJECT(button), "clip-timeout", NULL);
     }
+}
+
+static void preview_restore(GtkWidget *button) {
+    if (button == NULL || !GTK_IS_BUTTON(button)) {
+        return;
+    }
+    preview_stop_tick(button);
     g_object_set_data(G_OBJECT(button), "clip-iter", NULL);
     g_object_set_data(G_OBJECT(button), "clip-anim", NULL);
     GtkWidget *slot = g_object_get_data(G_OBJECT(button), "slot");
-    GtkWidget *clip = g_object_get_data(G_OBJECT(button), "clip-picture");
-    if (slot != NULL && clip != NULL && gtk_widget_get_parent(clip) == slot) {
-        gtk_box_remove(GTK_BOX(slot), clip);
-    }
-    g_object_set_data(G_OBJECT(button), "clip-picture", NULL);
-    if (slot == NULL) {
+    GtkWidget *picture = slot != NULL ? gtk_widget_get_first_child(slot) : NULL;
+    if (!GTK_IS_PICTURE(picture)) {
         return;
     }
-    GtkWidget *still = g_object_get_data(G_OBJECT(button), "still");
-    if (still != NULL && gtk_widget_get_parent(still) == NULL) {
-        gtk_box_append(GTK_BOX(slot), still);
-        g_object_set_data(G_OBJECT(button), "still", NULL);
+    GdkPixbuf *still = g_object_get_data(G_OBJECT(button), "still");
+    if (still != NULL) {
+        gtk_picture_set_pixbuf(GTK_PICTURE(picture), still);
     }
 }
 
 static gboolean preview_tick(gpointer data) {
     GtkWidget *button = data;
-    GdkPixbufAnimationIter *iter = g_object_get_data(G_OBJECT(button), "clip-iter");
-    GtkWidget *picture = g_object_get_data(G_OBJECT(button), "clip-picture");
-    if (iter == NULL || picture == NULL) {
+    if (!GTK_IS_WIDGET(button)) {
         return G_SOURCE_REMOVE;
     }
-    gdk_pixbuf_animation_iter_advance(iter, NULL);
-    gtk_picture_set_pixbuf(GTK_PICTURE(picture), gdk_pixbuf_animation_iter_get_pixbuf(iter));
+    GdkPixbufAnimationIter *iter = g_object_get_data(G_OBJECT(button), "clip-iter");
+    GtkWidget *slot = g_object_get_data(G_OBJECT(button), "slot");
+    GtkWidget *picture = slot != NULL ? gtk_widget_get_first_child(slot) : NULL;
+    if (iter == NULL || !GTK_IS_PICTURE(picture)) {
+        g_object_set_data(G_OBJECT(button), "clip-timeout", NULL);
+        return G_SOURCE_REMOVE;
+    }
     int delay = gdk_pixbuf_animation_iter_get_delay_time(iter);
+    gdk_pixbuf_animation_iter_advance(iter, NULL);
+    GdkPixbuf *frame = gdk_pixbuf_animation_iter_get_pixbuf(iter);
+    if (frame != NULL && g_object_get_data(G_OBJECT(button), "clip-iter") != NULL) {
+        GdkPixbuf *fitted = fit_cover(frame, 176, 132);
+        if (fitted != NULL) {
+            gtk_picture_set_pixbuf(GTK_PICTURE(picture), fitted);
+            g_object_unref(fitted);
+        }
+    }
+    if (g_object_get_data(G_OBJECT(button), "clip-iter") == NULL || !GTK_IS_WIDGET(button)) {
+        g_object_set_data(G_OBJECT(button), "clip-timeout", NULL);
+        return G_SOURCE_REMOVE;
+    }
     if (delay < 20) {
         delay = 125;
     }
@@ -185,7 +252,7 @@ static gboolean preview_tick(gpointer data) {
 
 static void preview_show(AppState *state, GtkWidget *button, const char *path) {
     GtkWidget *slot = g_object_get_data(G_OBJECT(button), "slot");
-    if (slot == NULL || path == NULL) {
+    if (slot == NULL || path == NULL || !GTK_IS_WIDGET(button)) {
         return;
     }
     GError *error = NULL;
@@ -197,21 +264,23 @@ static void preview_show(AppState *state, GtkWidget *button, const char *path) {
         return;
     }
     GdkPixbufAnimationIter *iter = gdk_pixbuf_animation_get_iter(anim, NULL);
-    GtkWidget *child = gtk_widget_get_first_child(slot);
-    if (child != NULL && child != g_object_get_data(G_OBJECT(button), "clip-picture")) {
-        g_object_ref(child);
-        gtk_box_remove(GTK_BOX(slot), child);
-        g_object_set_data_full(G_OBJECT(button), "still", child, g_object_unref);
+    GdkPixbuf *frame = gdk_pixbuf_animation_iter_get_pixbuf(iter);
+    GtkWidget *picture = gtk_widget_get_first_child(slot);
+    if (!GTK_IS_PICTURE(picture)) {
+        g_object_unref(iter);
+        g_object_unref(anim);
+        return;
     }
-    GtkWidget *picture = gtk_picture_new_for_pixbuf(gdk_pixbuf_animation_iter_get_pixbuf(iter));
-    gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-    gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-    gtk_widget_set_hexpand(picture, TRUE);
-    gtk_widget_set_vexpand(picture, TRUE);
-    gtk_box_append(GTK_BOX(slot), picture);
+    if (frame != NULL) {
+        GdkPixbuf *fitted = fit_cover(frame, 176, 132);
+        if (fitted != NULL) {
+            gtk_picture_set_pixbuf(GTK_PICTURE(picture), fitted);
+            g_object_unref(fitted);
+        }
+    }
+    preview_stop_tick(button);
     g_object_set_data_full(G_OBJECT(button), "clip-anim", anim, g_object_unref);
     g_object_set_data_full(G_OBJECT(button), "clip-iter", iter, g_object_unref);
-    g_object_set_data(G_OBJECT(button), "clip-picture", picture);
     int delay = gdk_pixbuf_animation_iter_get_delay_time(iter);
     if (delay < 20) {
         delay = 125;
@@ -219,6 +288,7 @@ static void preview_show(AppState *state, GtkWidget *button, const char *path) {
     guint timeout_id = g_timeout_add(delay, preview_tick, button);
     g_object_set_data(G_OBJECT(button), "clip-timeout", GUINT_TO_POINTER(timeout_id));
     state->preview_button = button;
+    state->preview_adjusting = FALSE;
 }
 
 typedef struct {
@@ -263,28 +333,24 @@ static gpointer preview_thread(gpointer data) {
     return NULL;
 }
 
-static void on_result_enter(GtkEventControllerMotion *controller, double x, double y, gpointer user_data) {
-    (void)x;
-    (void)y;
-    AppState *state = user_data;
-    GtkWidget *button = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
-    SearchHit *hit = g_object_get_data(G_OBJECT(button), "hit");
-    if (hit == NULL || !is_video_path(hit->file_path) || state->cache_dir == NULL) {
-        return;
+static void preview_disarm(AppState *state) {
+    if (state->preview_wait_id != 0) {
+        g_source_remove(state->preview_wait_id);
+        state->preview_wait_id = 0;
     }
-    if (state->preview_button == button) {
-        return;
-    }
-    preview_restore(state->preview_button);
-    state->preview_button = NULL;
     state->preview_gen++;
+}
 
+static void preview_begin(AppState *state, GtkWidget *button) {
+    SearchHit *hit = g_object_get_data(G_OBJECT(button), "hit");
+    if (hit == NULL || state->cache_dir == NULL) {
+        return;
+    }
     g_autofree char *cached = gtklip_preview_path(state->cache_dir, hit->file_path, hit->timestamp_seconds);
     if (g_file_test(cached, G_FILE_TEST_IS_REGULAR)) {
         preview_show(state, button, cached);
         return;
     }
-
     PreviewJob *job = g_new0(PreviewJob, 1);
     job->state = state;
     job->window = g_object_ref(state->window);
@@ -294,49 +360,66 @@ static void on_result_enter(GtkEventControllerMotion *controller, double x, doub
     g_thread_unref(thread);
 }
 
-static gboolean pointer_inside_widget(GtkWidget *widget) {
-    GtkNative *native = gtk_widget_get_native(widget);
-    if (native == NULL) {
-        return FALSE;
+static gboolean preview_wait_fired(gpointer data) {
+    AppState *state = data;
+    GtkWidget *button = state->preview_button;
+    state->preview_wait_id = 0;
+    if (state->closing || button == NULL || !GTK_IS_WIDGET(button)) {
+        return G_SOURCE_REMOVE;
     }
-    GdkSurface *surface = gtk_native_get_surface(native);
-    if (surface == NULL) {
-        return FALSE;
+    preview_begin(state, button);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_result_enter(GtkEventControllerMotion *controller, double x, double y, gpointer user_data) {
+    (void)x;
+    (void)y;
+    AppState *state = user_data;
+    if (state->preview_adjusting) {
+        return;
     }
-    GdkDevice *pointer = gdk_seat_get_pointer(gdk_display_get_default_seat(gdk_surface_get_display(surface)));
-    if (pointer == NULL) {
-        return FALSE;
+    GtkWidget *button = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
+    SearchHit *hit = button != NULL ? g_object_get_data(G_OBJECT(button), "hit") : NULL;
+    if (hit == NULL || !is_video_path(hit->file_path) || state->cache_dir == NULL) {
+        return;
     }
-    double sx = 0;
-    double sy = 0;
-    gdk_surface_get_device_position(surface, pointer, &sx, &sy, NULL);
-    graphene_point_t surface_pt = GRAPHENE_POINT_INIT((float)sx, (float)sy);
-    graphene_point_t widget_pt;
-    if (!gtk_widget_compute_point(GTK_WIDGET(native), widget, &surface_pt, &widget_pt)) {
-        return FALSE;
+    if (state->preview_button == button) {
+        return;
     }
-    return gtk_widget_contains(widget, widget_pt.x, widget_pt.y);
+    preview_restore(state->preview_button);
+    preview_disarm(state);
+    state->preview_button = button;
+    state->preview_wait_id = g_timeout_add(180, preview_wait_fired, state);
 }
 
 static void on_result_leave(GtkEventControllerMotion *controller, gpointer user_data) {
     AppState *state = user_data;
+    if (state->preview_adjusting) {
+        return;
+    }
     GtkWidget *button = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller));
-    if (pointer_inside_widget(button)) {
+    if (button == NULL || state->preview_button != button) {
         return;
     }
-    if (state->preview_button != button) {
-        state->preview_gen++;
-        return;
-    }
-    state->preview_gen++;
+    preview_disarm(state);
     preview_restore(button);
     state->preview_button = NULL;
+}
+
+static void on_result_destroy(GtkWidget *button, gpointer user_data) {
+    AppState *state = user_data;
+    preview_stop_tick(button);
+    if (state->preview_button == button) {
+        preview_disarm(state);
+        state->preview_button = NULL;
+    }
 }
 
 static void show_hits(AppState *state, GPtrArray *hits) {
     clear_results(state);
     if (hits == NULL || hits->len == 0) {
-        set_status(state, "No hay escenas para esa búsqueda.");
+        set_status(state, state->search_mode == SEARCH_TEXT ? "No hay frases para esa búsqueda."
+                                                             : "No hay escenas para esa búsqueda.");
         if (hits != NULL) {
             g_ptr_array_free(hits, TRUE);
         }
@@ -360,21 +443,27 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
         GtkWidget *slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         gtk_widget_set_size_request(slot, 176, 132);
+        GdkPixbuf *source = NULL;
         if (hit->thumbnail_path != NULL) {
-            GtkWidget *picture = gtk_picture_new_for_filename(hit->thumbnail_path);
-            gtk_picture_set_can_shrink(GTK_PICTURE(picture), TRUE);
-            gtk_picture_set_content_fit(GTK_PICTURE(picture), GTK_CONTENT_FIT_COVER);
-            gtk_widget_set_hexpand(picture, TRUE);
-            gtk_widget_set_vexpand(picture, TRUE);
-            gtk_box_append(GTK_BOX(slot), picture);
+            source = gdk_pixbuf_new_from_file(hit->thumbnail_path, NULL);
         }
+        GdkPixbuf *still = fit_cover(source, 176, 132);
+        if (source != NULL) {
+            g_object_unref(source);
+        }
+        GtkWidget *picture = gtk_picture_new_for_pixbuf(still);
+        gtk_widget_set_size_request(picture, 176, 132);
+        gtk_picture_set_can_shrink(GTK_PICTURE(picture), FALSE);
+        gtk_box_append(GTK_BOX(slot), picture);
         gtk_box_append(GTK_BOX(box), slot);
 
         GtkWidget *label = gtk_label_new(caption);
         gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
         gtk_label_set_wrap(GTK_LABEL(label), TRUE);
+        gtk_label_set_wrap_mode(GTK_LABEL(label), PANGO_WRAP_WORD_CHAR);
         gtk_label_set_max_width_chars(GTK_LABEL(label), 22);
-        gtk_label_set_ellipsize(GTK_LABEL(label), PANGO_ELLIPSIZE_END);
+        gtk_label_set_width_chars(GTK_LABEL(label), 22);
+        gtk_label_set_lines(GTK_LABEL(label), 3);
         gtk_box_append(GTK_BOX(box), label);
 
         GtkWidget *button = gtk_button_new();
@@ -383,7 +472,9 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         gtk_widget_set_halign(button, GTK_ALIGN_START);
         gtk_widget_set_valign(button, GTK_ALIGN_START);
         g_object_set_data(G_OBJECT(button), "slot", slot);
+        g_object_set_data_full(G_OBJECT(button), "still", still, g_object_unref);
         g_object_set_data_full(G_OBJECT(button), "hit", hit, (GDestroyNotify)search_hit_free);
+        g_signal_connect(button, "destroy", G_CALLBACK(on_result_destroy), state);
         g_signal_connect(button, "clicked", G_CALLBACK(on_thumb_clicked), state);
         if (is_video_path(hit->file_path)) {
             GtkEventController *motion = gtk_event_controller_motion_new();
@@ -394,17 +485,24 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         gtk_flow_box_insert(GTK_FLOW_BOX(state->flow), button, -1);
         hits->pdata[i] = NULL;
     }
-    g_autofree char *message = g_strdup_printf("%u resultados, del más parecido al menos.", hits->len);
+    g_autofree char *message = g_strdup_printf("%u resultados %s.", hits->len,
+                                               state->search_mode == SEARCH_TEXT ? "de texto" : "de frames");
     set_status(state, message);
     g_ptr_array_free(hits, TRUE);
 }
 
 static void refresh_idle_status(AppState *state) {
     int count = state->db != NULL ? db_frame_count(state->db) : 0;
+    int said = state->db != NULL ? db_transcript_count(state->db) : 0;
+    gboolean ready = count > 0 || said > 0;
     gtk_widget_set_sensitive(state->select, state->db != NULL);
     gtk_widget_set_visible(state->progress, FALSE);
-    gtklip_search_bar_set_enabled(state->search, count > 0);
-    if (count <= 0) {
+    gtklip_search_bar_set_enabled(state->search, ready);
+    if (state->mode_frames != NULL) {
+        gtk_widget_set_sensitive(state->mode_frames, ready);
+        gtk_widget_set_sensitive(state->mode_text, ready);
+    }
+    if (!ready) {
         if (state->models_dir == NULL) {
             set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh y volvé a abrir la app.");
         } else {
@@ -421,7 +519,7 @@ static void refresh_idle_status(AppState *state) {
             "Índice con %d escenas%s%s. El audio de %d video%s todavía no está transcrito.", count,
             folder != NULL ? " de " : "", folder != NULL ? folder : "", pending, pending == 1 ? "" : "s");
     } else {
-        message = g_strdup_printf("Índice con %d escenas%s%s. La búsqueda mira imagen y audio.", count,
+        message = g_strdup_printf("Índice con %d escenas y %d frases%s%s. Elegí Frames o Texto.", count, said,
                                   folder != NULL ? " de " : "", folder != NULL ? folder : "");
     }
     set_status(state, message);
@@ -554,6 +652,10 @@ static gpointer search_thread(gpointer data) {
     gboolean indexed = index_drop_missing(state->db, state->cache_dir, &error);
     if (!indexed) {
         ok = FALSE;
+    } else if (state->worker_mode == SEARCH_TEXT) {
+        progress_from_worker("Buscando en el texto…", 0.65, state);
+        hits = search_transcript(state->db, state->query, 48, &error);
+        ok = hits != NULL;
     } else if (state->text == NULL) {
         progress_from_worker("Cargando modelo de texto…", 0.2, state);
         g_autofree char *model = g_build_filename(state->models_dir, "mclip-text.onnx", NULL);
@@ -564,18 +666,10 @@ static gpointer search_thread(gpointer data) {
             ok = FALSE;
         }
     }
-    if (!indexed) {
-        hits = NULL;
-    } else if (ok) {
-        progress_from_worker("Buscando…", 0.65, state);
-        hits = search_all(state->text, state->db, state->query, 48, &error);
+    if (indexed && ok && state->worker_mode == SEARCH_FRAMES) {
+        progress_from_worker("Buscando en los frames…", 0.65, state);
+        hits = search_query(state->text, state->db, state->query, 48, &error);
         ok = hits != NULL;
-    } else {
-        hits = search_all(NULL, state->db, state->query, 48, &error);
-        ok = hits != NULL && (hits->len > 0 || error == NULL);
-        if (hits != NULL && hits->len == 0 && error == NULL) {
-            ok = FALSE;
-        }
     }
 
     g_mutex_lock(&state->mu);
@@ -613,6 +707,9 @@ static void start_worker(AppState *state, WorkKind kind, GThreadFunc func) {
     g_free(state->worker_status);
     state->worker_status = g_strdup(preparing_label(kind));
     state->kind = kind;
+    if (kind == WORK_SEARCH) {
+        state->worker_mode = state->search_mode;
+    }
     g_mutex_unlock(&state->mu);
 
     if (state->cancel != NULL) {
@@ -649,10 +746,17 @@ static void finish_worker(AppState *state) {
     }
 
     if (kind == WORK_SEARCH) {
-        if (state->next_query != NULL && g_strcmp0(state->next_query, state->query) != 0) {
-            gboolean empty = state->next_query[0] == '\0';
-            g_free(state->query);
-            state->query = g_steal_pointer(&state->next_query);
+        gboolean query_changed = state->next_query != NULL && g_strcmp0(state->next_query, state->query) != 0;
+        gboolean mode_changed = state->search_mode != state->worker_mode;
+        if (query_changed || mode_changed) {
+            gboolean empty = FALSE;
+            if (query_changed) {
+                empty = state->next_query[0] == '\0';
+                g_free(state->query);
+                state->query = g_steal_pointer(&state->next_query);
+            } else {
+                g_clear_pointer(&state->next_query, g_free);
+            }
             if (hits != NULL) {
                 for (guint i = 0; i < hits->len; i++) {
                     search_hit_free(hits->pdata[i]);
@@ -723,12 +827,11 @@ static gboolean poll_worker(gpointer data) {
     return G_SOURCE_REMOVE;
 }
 
-static void on_search(const char *query, gpointer user_data) {
-    AppState *state = user_data;
+static void on_search_full(const char *query, AppState *state, gboolean force) {
     if (state->db == NULL || state->kind == WORK_INDEX || state->kind == WORK_TRANSCRIBE) {
         return;
     }
-    const char *trimmed = query;
+    const char *trimmed = query != NULL ? query : "";
     while (*trimmed == ' ' || *trimmed == '\t') {
         trimmed++;
     }
@@ -742,7 +845,7 @@ static void on_search(const char *query, gpointer user_data) {
         refresh_idle_status(state);
         return;
     }
-    if (state->models_dir == NULL) {
+    if (state->search_mode == SEARCH_FRAMES && state->models_dir == NULL) {
         set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh.");
         return;
     }
@@ -751,7 +854,8 @@ static void on_search(const char *query, gpointer user_data) {
         state->next_query = g_strdup(trimmed);
         return;
     }
-    if (g_strcmp0(state->query, trimmed) == 0 && state->kind == WORK_NONE) {
+    if (!force && g_strcmp0(state->query, trimmed) == 0 && state->worker_mode == state->search_mode &&
+        state->kind == WORK_NONE) {
         GtkWidget *child = gtk_widget_get_first_child(state->flow);
         if (child != NULL) {
             return;
@@ -760,6 +864,34 @@ static void on_search(const char *query, gpointer user_data) {
     g_free(state->query);
     state->query = g_strdup(trimmed);
     start_worker(state, WORK_SEARCH, search_thread);
+}
+
+static void on_search(const char *query, gpointer user_data) {
+    on_search_full(query, user_data, FALSE);
+}
+
+static void on_search_mode(GtkToggleButton *button, gpointer user_data) {
+    AppState *state = user_data;
+    if (state->mode_updating) {
+        return;
+    }
+    if (!gtk_toggle_button_get_active(button)) {
+        GtkWidget *other = button == GTK_TOGGLE_BUTTON(state->mode_frames) ? state->mode_text : state->mode_frames;
+        if (!gtk_toggle_button_get_active(GTK_TOGGLE_BUTTON(other))) {
+            state->mode_updating = TRUE;
+            gtk_toggle_button_set_active(button, TRUE);
+            state->mode_updating = FALSE;
+        }
+        return;
+    }
+    gboolean frames = button == GTK_TOGGLE_BUTTON(state->mode_frames);
+    state->mode_updating = TRUE;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(frames ? state->mode_text : state->mode_frames), FALSE);
+    state->mode_updating = FALSE;
+    state->search_mode = frames ? SEARCH_FRAMES : SEARCH_TEXT;
+    gtklip_search_bar_set_placeholder(state->search, frames ? "Describí una escena…" : "Buscá lo que se dijo…");
+    const char *text = gtk_editable_get_text(GTK_EDITABLE(state->search));
+    on_search_full(text, state, TRUE);
 }
 
 static void on_job_response(GtkDialog *dialog, int response, gpointer user_data) {
@@ -874,16 +1006,15 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
     (void)widget;
     AppState *state = user_data;
     state->closing = TRUE;
-    state->preview_gen++;
+    preview_disarm(state);
+    state->preview_button = NULL;
     if (state->flow != NULL) {
         GtkWidget *child = gtk_widget_get_first_child(state->flow);
         while (child != NULL) {
-            GtkWidget *next = gtk_widget_get_next_sibling(child);
-            preview_restore(child);
-            child = next;
+            preview_restore(result_button(child));
+            child = gtk_widget_get_next_sibling(child);
         }
     }
-    state->preview_button = NULL;
     if (state->poll_id != 0) {
         g_source_remove(state->poll_id);
         state->poll_id = 0;
@@ -946,7 +1077,7 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     GtkWidget *header = gtk_header_bar_new();
     GtkWidget *titles = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *title = gtk_label_new("gtklip");
-    GtkWidget *subtitle = gtk_label_new("Búsqueda semántica de video");
+    GtkWidget *subtitle = gtk_label_new("busca escenas con una descripción en texto");
     gtk_widget_add_css_class(subtitle, "dim-label");
     gtk_box_append(GTK_BOX(titles), title);
     gtk_box_append(GTK_BOX(titles), subtitle);
@@ -967,7 +1098,22 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_box_append(GTK_BOX(root), state->select);
 
     state->search = gtklip_search_bar_new(on_search, state);
-    gtk_box_append(GTK_BOX(root), state->search);
+    state->mode_frames = gtk_toggle_button_new_with_label("Frames");
+    state->mode_text = gtk_toggle_button_new_with_label("Texto");
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->mode_frames), TRUE);
+    gtk_widget_set_tooltip_text(state->mode_frames, "Buscar escenas por lo que se ve");
+    gtk_widget_set_tooltip_text(state->mode_text, "Buscar por las palabras que se dijeron");
+    g_signal_connect(state->mode_frames, "toggled", G_CALLBACK(on_search_mode), state);
+    g_signal_connect(state->mode_text, "toggled", G_CALLBACK(on_search_mode), state);
+    GtkWidget *modes = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_add_css_class(modes, "linked");
+    gtk_box_append(GTK_BOX(modes), state->mode_frames);
+    gtk_box_append(GTK_BOX(modes), state->mode_text);
+    GtkWidget *search_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    gtk_widget_set_hexpand(state->search, TRUE);
+    gtk_box_append(GTK_BOX(search_row), state->search);
+    gtk_box_append(GTK_BOX(search_row), modes);
+    gtk_box_append(GTK_BOX(root), search_row);
 
     state->progress = gtk_progress_bar_new();
     gtk_progress_bar_set_pulse_step(GTK_PROGRESS_BAR(state->progress), 0.08);

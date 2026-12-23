@@ -37,6 +37,7 @@ GPtrArray *db_get_all_embeddings(GtklipDb *db, GError **error);
 void gtklip_embedding_free(GtklipEmbedding *row);
 
 int db_frame_count(GtklipDb *db);
+int db_transcript_count(GtklipDb *db);
 int db_frame_count_for(GtklipDb *db, const char *file_path);
 
 typedef struct {

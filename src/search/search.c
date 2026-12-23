@@ -75,20 +75,15 @@ GPtrArray *search_query(MclipText *text, GtklipDb *db, const char *query, int li
     return hits;
 }
 
-GPtrArray *search_all(MclipText *text, GtklipDb *db, const char *query, int limit, GError **error) {
+GPtrArray *search_transcript(GtklipDb *db, const char *query, int limit, GError **error) {
     if (limit <= 0) {
         limit = 48;
     }
-    int transcript_limit = limit / 2;
-    if (transcript_limit < 1) {
-        transcript_limit = 1;
-    }
-    GPtrArray *hits = g_ptr_array_new();
-    GPtrArray *said = db_search_transcripts(db, query, transcript_limit, error);
+    GPtrArray *said = db_search_transcripts(db, query, limit, error);
     if (said == NULL) {
-        g_ptr_array_free(hits, TRUE);
         return NULL;
     }
+    GPtrArray *hits = g_ptr_array_new();
     for (guint i = 0; i < said->len; i++) {
         GtklipTranscriptHit *row = said->pdata[i];
         SearchHit *hit = g_new0(SearchHit, 1);
@@ -100,6 +95,21 @@ GPtrArray *search_all(MclipText *text, GtklipDb *db, const char *query, int limi
         g_ptr_array_add(hits, hit);
     }
     g_ptr_array_free(said, TRUE);
+    return hits;
+}
+
+GPtrArray *search_all(MclipText *text, GtklipDb *db, const char *query, int limit, GError **error) {
+    if (limit <= 0) {
+        limit = 48;
+    }
+    int transcript_limit = limit / 2;
+    if (transcript_limit < 1) {
+        transcript_limit = 1;
+    }
+    GPtrArray *hits = search_transcript(db, query, transcript_limit, error);
+    if (hits == NULL) {
+        return NULL;
+    }
 
     if (text != NULL && (int)hits->len < limit) {
         GError *visual_error = NULL;

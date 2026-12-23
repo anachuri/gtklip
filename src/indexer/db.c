@@ -283,6 +283,20 @@ GPtrArray *db_get_all_embeddings(GtklipDb *db, GError **error) {
     return rows;
 }
 
+int db_transcript_count(GtklipDb *db) {
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db->db, "SELECT COUNT(*) FROM transcript_segments", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return 0;
+    }
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        count = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
 int db_frame_count(GtklipDb *db) {
     sqlite3_stmt *stmt = NULL;
     int rc = sqlite3_prepare_v2(db->db, "SELECT COUNT(*) FROM frames", -1, &stmt, NULL);
