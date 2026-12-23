@@ -25,13 +25,13 @@ static int cmp_score_desc(gconstpointer a, gconstpointer b) {
     return 0;
 }
 
-GPtrArray *search_query(MclipText *text, GtklipDb *db, const char *query, int limit, GError **error) {
+GPtrArray *search_by_embedding(const float *query_embed, GtklipDb *db, int limit, GError **error) {
+    if (query_embed == NULL) {
+        g_set_error(error, GTKLIP_ERROR, 1, "Falta el embedding de la consulta");
+        return NULL;
+    }
     if (limit <= 0) {
         limit = 48;
-    }
-    float query_embed[GTKLIP_EMBED_DIM];
-    if (!mclip_text_embed(text, query, query_embed, error)) {
-        return NULL;
     }
 
     GPtrArray *rows = db_get_all_embeddings(db, error);
@@ -73,6 +73,14 @@ GPtrArray *search_query(MclipText *text, GtklipDb *db, const char *query, int li
         search_hit_free(extra);
     }
     return hits;
+}
+
+GPtrArray *search_query(MclipText *text, GtklipDb *db, const char *query, int limit, GError **error) {
+    float query_embed[GTKLIP_EMBED_DIM];
+    if (!mclip_text_embed(text, query, query_embed, error)) {
+        return NULL;
+    }
+    return search_by_embedding(query_embed, db, limit, error);
 }
 
 GPtrArray *search_transcript(GtklipDb *db, const char *query, int limit, GError **error) {

@@ -15,6 +15,7 @@ typedef struct {
 void search_hit_free(SearchHit *hit);
 
 /* Hits are ordered by descending cosine similarity. The array does not own them. */
+GPtrArray *search_by_embedding(const float *query_embed, GtklipDb *db, int limit, GError **error);
 GPtrArray *search_query(MclipText *text, GtklipDb *db, const char *query, int limit, GError **error);
 
 /* Spoken words only, ordered by FTS5 rank. */

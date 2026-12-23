@@ -64,6 +64,43 @@ static float *preprocess_pixbuf(GdkPixbuf *pixbuf, GError **error) {
     return out;
 }
 
+/* Same cover and center crop ffmpeg uses when it writes a frame. */
+static GdkPixbuf *cover_square(GdkPixbuf *src, GError **error) {
+    int sw = gdk_pixbuf_get_width(src);
+    int sh = gdk_pixbuf_get_height(src);
+    if (sw == 224 && sh == 224) {
+        return g_object_ref(src);
+    }
+    if (sw <= 0 || sh <= 0) {
+        g_set_error(error, GTKLIP_ERROR, 1, "La imagen no tiene tamaño");
+        return NULL;
+    }
+    double scale = MAX((double)224 / (double)sw, (double)224 / (double)sh);
+    int nw = MAX(224, (int)((double)sw * scale + 0.999));
+    int nh = MAX(224, (int)((double)sh * scale + 0.999));
+    GdkPixbuf *scaled = gdk_pixbuf_scale_simple(src, nw, nh, GDK_INTERP_BILINEAR);
+    if (scaled == NULL) {
+        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo escalar la imagen a 224x224");
+        return NULL;
+    }
+    int x = MAX(0, (gdk_pixbuf_get_width(scaled) - 224) / 2);
+    int y = MAX(0, (gdk_pixbuf_get_height(scaled) - 224) / 2);
+    GdkPixbuf *crop = gdk_pixbuf_new(GDK_COLORSPACE_RGB, gdk_pixbuf_get_has_alpha(scaled), 8, 224, 224);
+    if (crop == NULL) {
+        g_object_unref(scaled);
+        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo recortar la imagen a 224x224");
+        return NULL;
+    }
+    gdk_pixbuf_fill(crop, 0x000000ff);
+    int cw = MIN(224, gdk_pixbuf_get_width(scaled) - x);
+    int ch = MIN(224, gdk_pixbuf_get_height(scaled) - y);
+    if (cw > 0 && ch > 0) {
+        gdk_pixbuf_copy_area(scaled, x, y, cw, ch, crop, 0, 0);
+    }
+    g_object_unref(scaled);
+    return crop;
+}
+
 gboolean clip_vision_embed_file(ClipVision *vision, const char *image_path, float *out_embed, GError **error) {
     GError *load_error = NULL;
     GdkPixbuf *pixbuf = gdk_pixbuf_new_from_file(image_path, &load_error);
@@ -71,15 +108,12 @@ gboolean clip_vision_embed_file(ClipVision *vision, const char *image_path, floa
         g_propagate_error(error, load_error);
         return FALSE;
     }
-    if (gdk_pixbuf_get_width(pixbuf) != 224 || gdk_pixbuf_get_height(pixbuf) != 224) {
-        GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pixbuf, 224, 224, GDK_INTERP_BILINEAR);
-        g_object_unref(pixbuf);
-        if (scaled == NULL) {
-            g_set_error(error, GTKLIP_ERROR, 1, "No se pudo escalar %s a 224x224", image_path);
-            return FALSE;
-        }
-        pixbuf = scaled;
+    GdkPixbuf *square = cover_square(pixbuf, error);
+    g_object_unref(pixbuf);
+    if (square == NULL) {
+        return FALSE;
     }
+    pixbuf = square;
 
     float *input = preprocess_pixbuf(pixbuf, error);
     g_object_unref(pixbuf);

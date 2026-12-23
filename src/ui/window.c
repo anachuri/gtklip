@@ -22,6 +22,7 @@ typedef struct {
     GtkWidget *search;
     GtkWidget *mode_frames;
     GtkWidget *mode_text;
+    GtkWidget *mode_image;
     GtkWidget *status;
     GtkWidget *progress;
     GtkWidget *flow;
@@ -34,6 +35,8 @@ typedef struct {
     char *folder;
     char *query;
     char *next_query;
+    char *image_path;
+    char *next_image;
 
     GMutex mu;
     GThread *thread;
@@ -63,7 +66,17 @@ typedef struct {
 } AppState;
 
 enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3 };
-enum { SEARCH_FRAMES = 0, SEARCH_TEXT = 1 };
+enum { SEARCH_FRAMES = 0, SEARCH_TEXT = 1, SEARCH_IMAGE = 2 };
+
+static const char *search_kind_label(int mode) {
+    if (mode == SEARCH_TEXT) {
+        return "de texto";
+    }
+    if (mode == SEARCH_IMAGE) {
+        return "de imagen";
+    }
+    return "de frames";
+}
 
 static void set_status(AppState *state, const char *text) {
     gtk_label_set_text(GTK_LABEL(state->status), text);
@@ -419,7 +432,8 @@ static void show_hits(AppState *state, GPtrArray *hits) {
     clear_results(state);
     if (hits == NULL || hits->len == 0) {
         set_status(state, state->search_mode == SEARCH_TEXT ? "No hay frases para esa búsqueda."
-                                                             : "No hay escenas para esa búsqueda.");
+                           : state->search_mode == SEARCH_IMAGE ? "No hay escenas para esa imagen."
+                                                                : "No hay escenas para esa búsqueda.");
         if (hits != NULL) {
             g_ptr_array_free(hits, TRUE);
         }
@@ -485,8 +499,8 @@ static void show_hits(AppState *state, GPtrArray *hits) {
         gtk_flow_box_insert(GTK_FLOW_BOX(state->flow), button, -1);
         hits->pdata[i] = NULL;
     }
-    g_autofree char *message = g_strdup_printf("%u resultados %s.", hits->len,
-                                               state->search_mode == SEARCH_TEXT ? "de texto" : "de frames");
+    g_autofree char *message =
+        g_strdup_printf("%u resultados %s.", hits->len, search_kind_label(state->search_mode));
     set_status(state, message);
     g_ptr_array_free(hits, TRUE);
 }
@@ -501,6 +515,7 @@ static void refresh_idle_status(AppState *state) {
     if (state->mode_frames != NULL) {
         gtk_widget_set_sensitive(state->mode_frames, ready);
         gtk_widget_set_sensitive(state->mode_text, ready);
+        gtk_widget_set_sensitive(state->mode_image, ready && count > 0);
     }
     if (!ready) {
         if (state->models_dir == NULL) {
@@ -519,7 +534,7 @@ static void refresh_idle_status(AppState *state) {
             "Índice con %d escenas%s%s. El audio de %d video%s todavía no está transcrito.", count,
             folder != NULL ? " de " : "", folder != NULL ? folder : "", pending, pending == 1 ? "" : "s");
     } else {
-        message = g_strdup_printf("Índice con %d escenas y %d frases%s%s. Elegí Frames o Texto.", count, said,
+        message = g_strdup_printf("Índice con %d escenas y %d frases%s%s. Elegí Frames, Texto o Imagen.", count, said,
                                   folder != NULL ? " de " : "", folder != NULL ? folder : "");
     }
     set_status(state, message);
@@ -656,6 +671,25 @@ static gpointer search_thread(gpointer data) {
         progress_from_worker("Buscando en el texto…", 0.65, state);
         hits = search_transcript(state->db, state->query, 48, &error);
         ok = hits != NULL;
+    } else if (state->worker_mode == SEARCH_IMAGE) {
+        if (state->vision == NULL) {
+            progress_from_worker("Cargando modelo de visión…", 0.2, state);
+            g_autofree char *model = g_build_filename(state->models_dir, "clip-vision.onnx", NULL);
+            state->vision = clip_vision_create(model, &error);
+            if (state->vision == NULL) {
+                ok = FALSE;
+            }
+        }
+        if (ok) {
+            progress_from_worker("Buscando por la imagen…", 0.65, state);
+            float embed[GTKLIP_EMBED_DIM];
+            if (!clip_vision_embed_file(state->vision, state->image_path, embed, &error)) {
+                ok = FALSE;
+            } else {
+                hits = search_by_embedding(embed, state->db, 48, &error);
+                ok = hits != NULL;
+            }
+        }
     } else if (state->text == NULL) {
         progress_from_worker("Cargando modelo de texto…", 0.2, state);
         g_autofree char *model = g_build_filename(state->models_dir, "mclip-text.onnx", NULL);
@@ -747,8 +781,32 @@ static void finish_worker(AppState *state) {
 
     if (kind == WORK_SEARCH) {
         gboolean query_changed = state->next_query != NULL && g_strcmp0(state->next_query, state->query) != 0;
+        gboolean image_changed = state->next_image != NULL && g_strcmp0(state->next_image, state->image_path) != 0;
         gboolean mode_changed = state->search_mode != state->worker_mode;
+        if (state->search_mode == SEARCH_IMAGE && (image_changed || mode_changed)) {
+            if (image_changed) {
+                g_free(state->image_path);
+                state->image_path = g_steal_pointer(&state->next_image);
+            } else {
+                g_clear_pointer(&state->next_image, g_free);
+            }
+            g_clear_pointer(&state->next_query, g_free);
+            if (hits != NULL) {
+                for (guint i = 0; i < hits->len; i++) {
+                    search_hit_free(hits->pdata[i]);
+                }
+                g_ptr_array_free(hits, TRUE);
+            }
+            if (state->image_path == NULL || state->image_path[0] == '\0') {
+                clear_results(state);
+                refresh_idle_status(state);
+                return;
+            }
+            start_worker(state, WORK_SEARCH, search_thread);
+            return;
+        }
         if (query_changed || mode_changed) {
+            g_clear_pointer(&state->next_image, g_free);
             gboolean empty = FALSE;
             if (query_changed) {
                 empty = state->next_query[0] == '\0';
@@ -772,6 +830,7 @@ static void finish_worker(AppState *state) {
             return;
         }
         g_clear_pointer(&state->next_query, g_free);
+        g_clear_pointer(&state->next_image, g_free);
         if (!ok) {
             set_status(state, worker_error != NULL ? worker_error : "La búsqueda falló.");
             refresh_idle_status(state);
@@ -836,14 +895,26 @@ static void on_search_full(const char *query, AppState *state, gboolean force) {
         trimmed++;
     }
     if (*trimmed == '\0') {
+        if (state->search_mode == SEARCH_IMAGE) {
+            return;
+        }
         if (state->thread != NULL) {
             g_free(state->next_query);
             state->next_query = g_strdup("");
+            g_clear_pointer(&state->next_image, g_free);
             return;
         }
         clear_results(state);
         refresh_idle_status(state);
         return;
+    }
+    if (state->search_mode == SEARCH_IMAGE) {
+        state->mode_updating = TRUE;
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->mode_frames), TRUE);
+        gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->mode_text), FALSE);
+        state->mode_updating = FALSE;
+        state->search_mode = SEARCH_FRAMES;
+        gtk_widget_remove_css_class(state->mode_image, "suggested-action");
     }
     if (state->search_mode == SEARCH_FRAMES && state->models_dir == NULL) {
         set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh.");
@@ -852,6 +923,7 @@ static void on_search_full(const char *query, AppState *state, gboolean force) {
     if (state->thread != NULL) {
         g_free(state->next_query);
         state->next_query = g_strdup(trimmed);
+        g_clear_pointer(&state->next_image, g_free);
         return;
     }
     if (!force && g_strcmp0(state->query, trimmed) == 0 && state->worker_mode == state->search_mode &&
@@ -889,6 +961,7 @@ static void on_search_mode(GtkToggleButton *button, gpointer user_data) {
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(frames ? state->mode_text : state->mode_frames), FALSE);
     state->mode_updating = FALSE;
     state->search_mode = frames ? SEARCH_FRAMES : SEARCH_TEXT;
+    gtk_widget_remove_css_class(state->mode_image, "suggested-action");
     gtklip_search_bar_set_placeholder(state->search, frames ? "Describí una escena…" : "Buscá lo que se dijo…");
     const char *text = gtk_editable_get_text(GTK_EDITABLE(state->search));
     on_search_full(text, state, TRUE);
@@ -993,6 +1066,75 @@ static void open_file_picker(AppState *state) {
     gtk_native_dialog_show(GTK_NATIVE_DIALOG(native));
 }
 
+static void begin_image_search(AppState *state, char *path) {
+    state->mode_updating = TRUE;
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->mode_frames), FALSE);
+    gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->mode_text), FALSE);
+    state->mode_updating = FALSE;
+    state->search_mode = SEARCH_IMAGE;
+    gtk_widget_add_css_class(state->mode_image, "suggested-action");
+    g_clear_pointer(&state->next_query, g_free);
+    if (state->thread != NULL) {
+        g_free(state->next_image);
+        state->next_image = path;
+        return;
+    }
+    g_free(state->image_path);
+    state->image_path = path;
+    start_worker(state, WORK_SEARCH, search_thread);
+}
+
+static void on_image_response(GtkNativeDialog *dialog, int response, gpointer user_data) {
+    AppState *state = user_data;
+    if (response == GTK_RESPONSE_ACCEPT && state->db != NULL && state->kind != WORK_INDEX &&
+        state->kind != WORK_TRANSCRIBE) {
+        GFile *file = gtk_file_chooser_get_file(GTK_FILE_CHOOSER(dialog));
+        char *path = file != NULL ? g_file_get_path(file) : NULL;
+        if (file != NULL) {
+            g_object_unref(file);
+        }
+        if (path == NULL) {
+            set_status(state, "No se pudo leer la imagen elegida.");
+        } else if (db_frame_count(state->db) <= 0) {
+            set_status(state, "Indexá frames para buscar con una imagen.");
+            g_free(path);
+        } else {
+            begin_image_search(state, path);
+        }
+    }
+    gtk_native_dialog_destroy(dialog);
+}
+
+static void on_image_clicked(GtkButton *button, gpointer user_data) {
+    (void)button;
+    AppState *state = user_data;
+    if (state->db == NULL || state->kind == WORK_INDEX || state->kind == WORK_TRANSCRIBE) {
+        return;
+    }
+    if (state->models_dir == NULL) {
+        set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh.");
+        return;
+    }
+    if (db_frame_count(state->db) <= 0) {
+        set_status(state, "Indexá frames para buscar con una imagen.");
+        return;
+    }
+    GtkFileChooserNative *native = gtk_file_chooser_native_new(
+        "Elegir una imagen de referencia", GTK_WINDOW(state->window), GTK_FILE_CHOOSER_ACTION_OPEN, "_Buscar",
+        "_Cancelar");
+    GtkFileFilter *filter = gtk_file_filter_new();
+    gtk_file_filter_set_name(filter, "Imágenes");
+    const char *exts[] = {"jpg", "jpeg", "png", "webp", "gif", "bmp"};
+    for (guint i = 0; i < G_N_ELEMENTS(exts); i++) {
+        add_pattern_pair(filter, exts[i]);
+    }
+    gtk_file_chooser_add_filter(GTK_FILE_CHOOSER(native), filter);
+    gtk_file_chooser_set_filter(GTK_FILE_CHOOSER(native), filter);
+    gtk_native_dialog_set_modal(GTK_NATIVE_DIALOG(native), TRUE);
+    g_signal_connect(native, "response", G_CALLBACK(on_image_response), state);
+    gtk_native_dialog_show(GTK_NATIVE_DIALOG(native));
+}
+
 static void on_select_clicked(GtkButton *button, gpointer user_data) {
     (void)button;
     AppState *state = user_data;
@@ -1038,6 +1180,8 @@ static void state_free(gpointer data) {
     g_free(state->folder);
     g_free(state->query);
     g_free(state->next_query);
+    g_free(state->image_path);
+    g_free(state->next_image);
     g_free(state->worker_status);
     g_free(state->worker_error);
     if (state->picked != NULL) {
@@ -1077,7 +1221,7 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     GtkWidget *header = gtk_header_bar_new();
     GtkWidget *titles = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     GtkWidget *title = gtk_label_new("gtklip");
-    GtkWidget *subtitle = gtk_label_new("busca escenas con una descripción en texto");
+    GtkWidget *subtitle = gtk_label_new("busca escenas con una frase o con una imagen");
     gtk_widget_add_css_class(subtitle, "dim-label");
     gtk_box_append(GTK_BOX(titles), title);
     gtk_box_append(GTK_BOX(titles), subtitle);
@@ -1100,15 +1244,19 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     state->search = gtklip_search_bar_new(on_search, state);
     state->mode_frames = gtk_toggle_button_new_with_label("Frames");
     state->mode_text = gtk_toggle_button_new_with_label("Texto");
+    state->mode_image = gtk_button_new_with_label("Imagen");
     gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(state->mode_frames), TRUE);
-    gtk_widget_set_tooltip_text(state->mode_frames, "Buscar escenas por lo que se ve");
+    gtk_widget_set_tooltip_text(state->mode_frames, "Buscar escenas con una frase");
     gtk_widget_set_tooltip_text(state->mode_text, "Buscar por las palabras que se dijeron");
+    gtk_widget_set_tooltip_text(state->mode_image, "Buscar escenas parecidas a una imagen");
     g_signal_connect(state->mode_frames, "toggled", G_CALLBACK(on_search_mode), state);
     g_signal_connect(state->mode_text, "toggled", G_CALLBACK(on_search_mode), state);
+    g_signal_connect(state->mode_image, "clicked", G_CALLBACK(on_image_clicked), state);
     GtkWidget *modes = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_widget_add_css_class(modes, "linked");
     gtk_box_append(GTK_BOX(modes), state->mode_frames);
     gtk_box_append(GTK_BOX(modes), state->mode_text);
+    gtk_box_append(GTK_BOX(modes), state->mode_image);
     GtkWidget *search_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     gtk_widget_set_hexpand(state->search, TRUE);
     gtk_box_append(GTK_BOX(search_row), state->search);
