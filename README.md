@@ -32,7 +32,7 @@ ONNX Runtime y Whisper usan todos los hilos lógicos. Más núcleos bajan el tie
 | Transcribir | `ggml-base.bin`, 142 MB en disco, más un tramo de 10 minutos (~38 MB) | se cierra al terminar ese trabajo |
 | Frames y texto en el mismo trabajo | la visión sigue cargada y encima entra Whisper | es el pico |
 
-El archivo es un piso. La sesión de ONNX Runtime pesa más y en esta máquina no se midió el RSS. `clip-text.onnx` (243 MB) se baja con el resto y la app no lo carga. En disco, `models/` ocupa cerca de 1,3 GB.
+El archivo es un piso. La sesión de ONNX Runtime pesa más y en esta máquina no se midió el RSS. En disco, `models/` ocupa cerca de 1,0 GB.
 
 **Mínimo:** 2 núcleos x86-64, 4 GB de RAM y unos 2 GB libres en disco. Alcanza para buscar o para indexar de a un modelo si el escritorio está liviano. En 2 núcleos un frame deja de ser una fracción de segundo. No está medido en un Celeron. El binario es el ONNX Runtime 1.32 oficial de Linux x64: un CPU anterior al conjunto de instrucciones de ese paquete puede fallar al armar la sesión.
 
@@ -52,11 +52,9 @@ El texto es [sentence-transformers/clip-ViT-B-32-multilingual-v1](https://huggin
 | `models/mclip-text.onnx` | https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/onnx/model.onnx |
 | `models/mclip-vocab.txt` | https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/vocab.txt |
 | `models/ggml-base.bin` | https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin |
-| `models/mclip-dense.safetensors` | https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/2_Dense/model.safetensors |
-| `models/vocab.json` | https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/vocab.json |
-| `models/merges.txt` | https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main/merges.txt |
+| `models/mclip-dense.bin` | extraído de https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main/2_Dense/model.safetensors |
 
-`mclip-dense.bin` lo genera el script a partir del safetensors: son los floats de `linear.weight` en el orden de PyTorch. `vocab.json` y `merges.txt` solo los usa el test del BPE de CLIP; la búsqueda no los carga.
+`mclip-dense.bin` lo genera el script a partir del safetensors temporal: son los floats de `linear.weight` en el orden de PyTorch.
 
 ONNX Runtime 1.32.0:
 

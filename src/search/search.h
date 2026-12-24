@@ -20,6 +20,3 @@ GPtrArray *search_query(MclipText *text, GtklipDb *db, const char *query, int li
 
 /* Spoken words only, ordered by FTS5 rank. */
 GPtrArray *search_transcript(GtklipDb *db, const char *query, int limit, GError **error);
-
-/* Transcript matches first, then visual matches. text may be NULL to search only the transcript. */
-GPtrArray *search_all(MclipText *text, GtklipDb *db, const char *query, int limit, GError **error);

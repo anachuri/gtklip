@@ -106,37 +106,3 @@ GPtrArray *search_transcript(GtklipDb *db, const char *query, int limit, GError 
     g_ptr_array_free(said, TRUE);
     return hits;
 }
-
-GPtrArray *search_all(MclipText *text, GtklipDb *db, const char *query, int limit, GError **error) {
-    if (limit <= 0) {
-        limit = 48;
-    }
-    int transcript_limit = limit / 2;
-    if (transcript_limit < 1) {
-        transcript_limit = 1;
-    }
-    GPtrArray *hits = search_transcript(db, query, transcript_limit, error);
-    if (hits == NULL) {
-        return NULL;
-    }
-
-    if (text != NULL && (int)hits->len < limit) {
-        GError *visual_error = NULL;
-        GPtrArray *visual = search_query(text, db, query, limit - (int)hits->len, &visual_error);
-        if (visual == NULL) {
-            if (hits->len == 0) {
-                g_propagate_error(error, visual_error);
-                g_ptr_array_free(hits, TRUE);
-                return NULL;
-            }
-            g_clear_error(&visual_error);
-        } else {
-            for (guint i = 0; i < visual->len; i++) {
-                g_ptr_array_add(hits, visual->pdata[i]);
-                visual->pdata[i] = NULL;
-            }
-            g_ptr_array_free(visual, TRUE);
-        }
-    }
-    return hits;
-}

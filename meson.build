@@ -150,21 +150,6 @@ test_cut = executable(
 )
 test('cut', test_cut, suite: 'fast')
 
-test_tokenizer = executable(
-  'test_tokenizer',
-  sources: [
-    'tests/test_tokenizer.c',
-    'src/common.c',
-    'src/paths.c',
-    'src/inference/ort_util.c',
-    'src/inference/clip_text.c',
-  ],
-  include_directories: inc,
-  dependencies: [glib, ort, libm],
-  build_rpath: ort_rpath,
-)
-test('tokenizer', test_tokenizer, suite: 'models', timeout: 60)
-
 test_mclip = executable(
   'test_mclip',
   sources: [

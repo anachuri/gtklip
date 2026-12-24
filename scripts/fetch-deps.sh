@@ -37,23 +37,16 @@ fetch() {
 
 # Sizes are the Git LFS sizes published for these files.
 fetch "$base/onnx/vision_model.onnx" "$root/models/clip-vision.onnx" 351685709
-fetch "$base/onnx/text_model.onnx" "$root/models/clip-text.onnx" 254058553
-
-if [ ! -s "$root/models/vocab.json" ]; then
-  curl -fL --retry 3 -o "$root/models/vocab.json" "$base/vocab.json"
-fi
-if [ ! -s "$root/models/merges.txt" ]; then
-  curl -fL --retry 3 -o "$root/models/merges.txt" "$base/merges.txt"
-fi
 
 mbase="https://huggingface.co/sentence-transformers/clip-ViT-B-32-multilingual-v1/resolve/main"
 fetch "$mbase/onnx/model.onnx" "$root/models/mclip-text.onnx" 539049415
 fetch "$mbase/vocab.txt" "$root/models/mclip-vocab.txt" 995526
-fetch "$mbase/2_Dense/model.safetensors" "$root/models/mclip-dense.safetensors" 1572984
 
 dense="$root/models/mclip-dense.bin"
 if [ ! -f "$dense" ] || [ "$(wc -c < "$dense")" -ne 1572864 ]; then
-  python3 - "$root/models/mclip-dense.safetensors" "$dense" << 'PY'
+  dense_st="$root/models/mclip-dense.safetensors"
+  fetch "$mbase/2_Dense/model.safetensors" "$dense_st" 1572984
+  python3 - "$dense_st" "$dense" << 'PY'
 import json, struct, sys
 src, dest = sys.argv[1], sys.argv[2]
 data = open(src, "rb").read()
@@ -68,6 +61,7 @@ if len(raw) != 1572864:
     raise SystemExit("tamaño de la matriz: %d" % len(raw))
 open(dest, "wb").write(raw)
 PY
+  rm -f "$dense_st"
 fi
 
 fetch "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin" \

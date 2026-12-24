@@ -1,6 +1,6 @@
 #pragma once
 
-/* Directory that contains clip-vision.onnx, clip-text.onnx, vocab.json and merges.txt.
+/* Directory that contains clip-vision.onnx, mclip-text.onnx, mclip-vocab.txt and mclip-dense.bin.
  * Returns NULL if the vision model is not on disk yet. */
 char *gtklip_models_dir(void);
 
