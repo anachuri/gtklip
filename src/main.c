@@ -16,15 +16,32 @@ static void on_quit(GSimpleAction *action, GVariant *parameter, gpointer user_da
     g_application_quit(G_APPLICATION(app));
 }
 
+static void add_download_css(void) {
+    static const char *download_css =
+        ".model-download-dim { background-color: alpha(black, 0.55); }"
+        ".model-download-card { background-color: @window_bg_color; border-radius: 12px; padding: 20px; box-shadow: 0 "
+        "4px 18px alpha(black, 0.35); }";
+    GtkCssProvider *css = gtk_css_provider_new();
+#if GTK_CHECK_VERSION(4, 12, 0)
+    gtk_css_provider_load_from_string(css, download_css);
+#else
+    gtk_css_provider_load_from_data(css, download_css, -1);
+#endif
+    gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
+                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    g_object_unref(css);
+}
+
 static void activate(GtkApplication *app, gpointer user_data) {
     (void)user_data;
     gtklip_color_scheme_install(app);
+    add_download_css();
     GtkWidget *window = gtklip_window_new(app);
     gtk_window_present(GTK_WINDOW(window));
 }
 
 int main(int argc, char **argv) {
-    GtkApplication *app = gtk_application_new("org.gtklip.Gtklip", G_APPLICATION_DEFAULT_FLAGS);
+    GtkApplication *app = gtk_application_new("org.gtklip.Gtklip", G_APPLICATION_FLAGS_NONE);
     GSimpleAction *quit = g_simple_action_new("quit", NULL);
     g_signal_connect(quit, "activate", G_CALLBACK(on_quit), app);
     g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(quit));

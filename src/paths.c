@@ -23,6 +23,12 @@ char *gtklip_models_dir(void) {
         return g_canonicalize_filename("models", NULL);
     }
 
+    /* Models downloaded by the first-run assistant land in the user data dir. */
+    g_autofree char *user_models = g_build_filename(g_get_user_data_dir(), "gtklip", "models", NULL);
+    if (dir_has_vision_model(user_models)) {
+        return g_steal_pointer(&user_models);
+    }
+
     g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
     if (exe != NULL) {
         g_autofree char *exe_dir = g_path_get_dirname(exe);

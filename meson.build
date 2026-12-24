@@ -85,11 +85,16 @@ whisper = declare_dependency(
   dependencies: [cc.find_library('stdc++'), cc.find_library('pthread'), libm],
 )
 
+soup = dependency('libsoup-3.0', required: false)
+if not soup.found()
+  error('No se encontró libsoup-3.0. Instalá libsoup-3.0-dev o el paquete equivalente de tu distribución.')
+endif
+
 executable(
   'gtklip',
-  sources: ['src/main.c', 'src/ui/window.c', 'src/ui/search_bar.c', 'src/ui/color_scheme.c', core],
+  sources: ['src/main.c', 'src/model_download.c', 'src/ui/window.c', 'src/ui/search_bar.c', 'src/ui/color_scheme.c', core],
   include_directories: inc,
-  dependencies: [gtk, pixbuf, glib, sqlite, ort, whisper, libm],
+  dependencies: [gtk, pixbuf, glib, sqlite, soup, ort, whisper, libm],
   build_rpath: ort_rpath,
   install: true,
 )
@@ -149,6 +154,14 @@ test_cut = executable(
   dependencies: [glib, dependency('gio-2.0'), libm],
 )
 test('cut', test_cut, suite: 'fast')
+
+test_model_download = executable(
+  'test_model_download',
+  sources: ['tests/test_model_download.c', 'src/model_download.c', 'src/common.c', 'src/paths.c'],
+  include_directories: inc,
+  dependencies: [glib, soup, libm],
+)
+test('model-download', test_model_download, suite: 'fast')
 
 test_mclip = executable(
   'test_mclip',

@@ -10,6 +10,7 @@
 #include "indexer/transcribe.h"
 #include "inference/mclip_text.h"
 #include "inference/clip_vision.h"
+#include "model_download.h"
 #include "paths.h"
 #include "search/search.h"
 #include "ui/search_bar.h"
@@ -74,6 +75,11 @@ typedef struct {
     gboolean allow_close;
     GtkWidget *close_dialog;
     gboolean preview_adjusting;
+    GtkWidget *dl_overlay;
+    GtkWidget *dl_label;
+    GtkWidget *dl_bar;
+    GtklipModelDownload *dl_download;
+    gboolean dl_active;
 } AppState;
 
 enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3 };
@@ -1594,6 +1600,10 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
         g_thread_join(state->cut_thread);
         state->cut_thread = NULL;
     }
+    if (state->dl_download != NULL) {
+        gtklip_model_download_free(state->dl_download);
+        state->dl_download = NULL;
+    }
     g_clear_object(&state->cut_cancel);
     preview_disarm(state);
     state->preview_button = NULL;
@@ -1646,6 +1656,58 @@ static void state_free(gpointer data) {
     g_mutex_clear(&state->mu);
     g_free(state);
 }
+
+/* ---------- first-run model download ---------- */
+
+static void dl_progress(const char *label, double fraction, gpointer user_data) {
+    AppState *state = user_data;
+    if (label != NULL) {
+        gtk_label_set_text(GTK_LABEL(state->dl_label), label);
+    }
+    if (fraction >= 0.0 && fraction <= 1.0) {
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->dl_bar), fraction);
+    }
+}
+
+static void dl_done(gboolean ok, const char *error_message, gpointer user_data) {
+    AppState *state = user_data;
+    state->dl_active = FALSE;
+    gtklip_model_download_free(state->dl_download);
+    state->dl_download = NULL;
+    gtk_widget_set_visible(state->dl_overlay, FALSE);
+    if (ok) {
+        g_free(state->models_dir);
+        state->models_dir = gtklip_models_dir();
+        refresh_idle_status(state);
+        set_status(state, "Modelos listos. Ya podés indexar y buscar.");
+    } else {
+        set_status(state, gtklip_ui_error("model-download", NULL,
+                                          error_message != NULL ? error_message
+                                                                : "No se pudieron descargar los modelos. Revisá tu conexión e intentá de nuevo."));
+    }
+}
+
+static void on_dl_cancel(GtkButton *button, gpointer user_data) {
+    (void)button;
+    AppState *state = user_data;
+    if (state->dl_download != NULL) {
+        gtklip_model_download_cancel(state->dl_download);
+    }
+}
+
+static void start_model_download(AppState *state) {
+    if (state->dl_active) {
+        return;
+    }
+    state->dl_active = TRUE;
+    gtk_label_set_text(GTK_LABEL(state->dl_label), "Preparando la descarga…");
+    gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->dl_bar), 0.0);
+    gtk_widget_set_visible(state->dl_overlay, TRUE);
+    g_autofree char *user_dir = gtklip_models_user_dir();
+    state->dl_download = gtklip_model_download_start(user_dir, MODELS_VISION_TEXT, dl_progress, dl_done, state);
+}
+
+/* ---------- window construction ---------- */
 
 GtkWidget *gtklip_window_new(GtkApplication *app) {
     AppState *state = g_new0(AppState, 1);
@@ -1742,7 +1804,59 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_widget_set_vexpand(state->results_scroll, TRUE);
     gtk_box_append(GTK_BOX(root), state->results_scroll);
     state->results_tick = gtk_widget_add_tick_callback(state->results_scroll, results_tick, state, NULL);
-    gtk_window_set_child(GTK_WINDOW(window), root);
+
+    GtkWidget *overlay = gtk_overlay_new();
+    gtk_overlay_set_child(GTK_OVERLAY(overlay), root);
+
+    GtkWidget *dim = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_add_css_class(dim, "model-download-dim");
+    gtk_widget_set_hexpand(dim, TRUE);
+    gtk_widget_set_vexpand(dim, TRUE);
+    gtk_widget_set_valign(dim, GTK_ALIGN_FILL);
+    gtk_widget_set_halign(dim, GTK_ALIGN_FILL);
+
+    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 12);
+    gtk_widget_add_css_class(card, "model-download-card");
+    gtk_widget_set_margin_top(card, 24);
+    gtk_widget_set_margin_bottom(card, 24);
+    gtk_widget_set_margin_start(card, 24);
+    gtk_widget_set_margin_end(card, 24);
+    gtk_widget_set_halign(card, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(card, GTK_ALIGN_CENTER);
+    gtk_widget_set_size_request(card, 420, -1);
+
+    GtkWidget *heading = gtk_label_new("Descarga inicial de modelos");
+    gtk_widget_add_css_class(heading, "title-3");
+    gtk_label_set_wrap(GTK_LABEL(heading), TRUE);
+    gtk_box_append(GTK_BOX(card), heading);
+
+    GtkWidget *explain = gtk_label_new(
+        "Para analizar escenas y texto, gtklip necesita descargar los modelos de IA una sola vez (~890 MB). "
+        "Se verifican para que queden íntegros antes de usarse.");
+    gtk_label_set_wrap(GTK_LABEL(explain), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(explain), 0);
+    gtk_widget_add_css_class(explain, "dim-label");
+    gtk_box_append(GTK_BOX(card), explain);
+
+    state->dl_label = gtk_label_new("Preparando la descarga…");
+    gtk_label_set_xalign(GTK_LABEL(state->dl_label), 0);
+    gtk_label_set_wrap(GTK_LABEL(state->dl_label), TRUE);
+    gtk_box_append(GTK_BOX(card), state->dl_label);
+
+    state->dl_bar = gtk_progress_bar_new();
+    gtk_progress_bar_set_show_text(GTK_PROGRESS_BAR(state->dl_bar), TRUE);
+    gtk_box_append(GTK_BOX(card), state->dl_bar);
+
+    GtkWidget *cancel = gtk_button_new_with_label("Cancelar");
+    gtk_widget_set_halign(cancel, GTK_ALIGN_END);
+    g_signal_connect(cancel, "clicked", G_CALLBACK(on_dl_cancel), state);
+    gtk_box_append(GTK_BOX(card), cancel);
+
+    gtk_box_append(GTK_BOX(dim), card);
+    state->dl_overlay = dim;
+    gtk_widget_set_visible(dim, FALSE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), dim);
+    gtk_window_set_child(GTK_WINDOW(window), overlay);
 
     if (state->db == NULL) {
         set_status(state, gtklip_ui_error("db", error, "No se pudo acceder al índice guardado."));
@@ -1750,6 +1864,10 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
         g_clear_error(&error);
     } else {
         refresh_idle_status(state);
+    }
+
+    if (!gtklip_models_ready(state->models_dir, MODELS_VISION_TEXT)) {
+        start_model_download(state);
     }
     return window;
 }
