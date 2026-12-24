@@ -52,7 +52,7 @@ static gboolean wait_child(GPid pid, int stderr_fd, GCancellable *cancel, int *e
             return TRUE;
         }
         if (got < 0 && errno != EINTR) {
-            g_set_error(error, GTKLIP_ERROR, 1, "No se pudo esperar a ffmpeg");
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CUT, "No se pudo esperar a ffmpeg");
             g_string_free(err, TRUE);
             g_spawn_close_pid(pid);
             return FALSE;
@@ -64,28 +64,28 @@ static gboolean wait_child(GPid pid, int stderr_fd, GCancellable *cancel, int *e
 gboolean gtklip_cut_copy(const char *source, const char *dest, double start_seconds, double duration_seconds,
                          gboolean until_end, GCancellable *cancel, GError **error) {
     if (source == NULL || source[0] == '\0' || dest == NULL || dest[0] == '\0') {
-        g_set_error(error, GTKLIP_ERROR, 1, "Falta el archivo de origen o el de destino");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_USER, "Falta el archivo de origen o el de destino");
         return FALSE;
     }
     if (g_strcmp0(source, dest) == 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El corte no puede pisar el archivo original");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_USER, "El corte no puede pisar el archivo original");
         return FALSE;
     }
     if (start_seconds < 0.0) {
         start_seconds = 0.0;
     }
     if (!until_end && duration_seconds < 0.5) {
-        g_set_error(error, GTKLIP_ERROR, 1, "La duración tiene que ser de al menos medio segundo");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_USER, "La duración tiene que ser de al menos medio segundo");
         return FALSE;
     }
     if (!g_file_test(source, G_FILE_TEST_IS_REGULAR)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se encontró %s", source);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CUT, "No se encontró %s", source);
         return FALSE;
     }
 
     g_autofree char *dir = g_path_get_dirname(dest);
     if (g_mkdir_with_parents(dir, 0700) != 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear %s", dir);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo crear %s", dir);
         return FALSE;
     }
 
@@ -151,25 +151,25 @@ gboolean gtklip_cut_copy(const char *source, const char *dest, double start_seco
     }
     if (cancel != NULL && g_cancellable_is_cancelled(cancel)) {
         g_unlink(partial);
-        g_set_error(error, GTKLIP_ERROR, 1, "Corte cancelado");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Corte cancelado");
         return FALSE;
     }
     if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
         g_unlink(partial);
         g_autofree char *detail = tail(stderr_buf, 400);
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no pudo cortar %s: %s", source,
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CUT, "ffmpeg no pudo cortar %s: %s", source,
                     detail[0] != '\0' ? detail : "sin mensaje");
         return FALSE;
     }
     GStatBuf st;
     if (g_stat(partial, &st) != 0 || st.st_size <= 0) {
         g_unlink(partial);
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no escribió el corte");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CUT, "ffmpeg no escribió el corte");
         return FALSE;
     }
     if (g_rename(partial, dest) != 0) {
         g_unlink(partial);
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo guardar el corte en %s", dest);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo guardar el corte en %s", dest);
         return FALSE;
     }
     return TRUE;

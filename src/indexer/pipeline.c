@@ -87,13 +87,14 @@ static char *frame_dir_for(const char *cache_dir, const char *file_path) {
 
 static gboolean load_vision(IndexRequest *request, GError **error) {
     if (request->models_dir == NULL) {
-        g_set_error(error, GTKLIP_ERROR, 1,
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODELS_MISSING,
                     "No están los modelos CLIP. Ejecutá scripts/fetch-deps.sh o definí GTKLIP_MODEL_DIR.");
         return FALSE;
     }
     g_autofree char *model_path = g_build_filename(request->models_dir, "clip-vision.onnx", NULL);
     if (!g_file_test(model_path, G_FILE_TEST_IS_REGULAR)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se encontró el modelo de visión en %s", model_path);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODELS_MISSING, "No se encontró el modelo de visión en %s",
+                    model_path);
         return FALSE;
     }
     report(request, "Cargando modelo de visión…", 0.02);
@@ -113,7 +114,7 @@ static gboolean index_video_list(IndexRequest *request, GPtrArray *videos, gbool
     guint total = videos->len;
     for (guint v = 0; v < total; v++) {
         if (cancelled(request)) {
-            g_set_error(error, GTKLIP_ERROR, 1, "Indexado cancelado");
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Indexado cancelado");
             return FALSE;
         }
         const char *video = videos->pdata[v];
@@ -218,7 +219,7 @@ static gboolean index_video_list(IndexRequest *request, GPtrArray *videos, gbool
                 if (replace) {
                     rm_rf(extract_dir);
                 }
-                g_set_error(error, GTKLIP_ERROR, 1, "Indexado cancelado");
+                g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Indexado cancelado");
                 return FALSE;
             }
             GtklipFrame *frame = frames->pdata[f];
@@ -273,7 +274,7 @@ static gboolean index_video_list(IndexRequest *request, GPtrArray *videos, gbool
     }
 
     if (request->videos_ok == 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo indexar ningún video. %s",
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ, "No se pudo indexar ningún video. %s",
                     first_error != NULL ? first_error : "");
         return FALSE;
     }
@@ -286,7 +287,7 @@ gboolean index_folder(IndexRequest *request, GError **error) {
     request->frames_indexed = 0;
 
     if (!g_file_test(request->folder, G_FILE_TEST_IS_DIR)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "La carpeta no existe: %s", request->folder);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "La carpeta no existe: %s", request->folder);
         return FALSE;
     }
 
@@ -294,7 +295,7 @@ gboolean index_folder(IndexRequest *request, GError **error) {
     scan_dir(request->folder, videos);
     g_ptr_array_sort(videos, cmp_path);
     if (videos->len == 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No hay videos .mp4, .mkv o .webm en %s", request->folder);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_USER, "No hay videos .mp4, .mkv o .webm en la carpeta elegida.");
         g_ptr_array_free(videos, TRUE);
         return FALSE;
     }
@@ -303,7 +304,7 @@ gboolean index_folder(IndexRequest *request, GError **error) {
         return FALSE;
     }
     if (cancelled(request)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "Indexado cancelado");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Indexado cancelado");
         g_ptr_array_free(videos, TRUE);
         return FALSE;
     }
@@ -311,7 +312,7 @@ gboolean index_folder(IndexRequest *request, GError **error) {
     g_autofree char *frames_root = g_build_filename(request->cache_dir, "frames", NULL);
     rm_rf(frames_root);
     if (g_mkdir_with_parents(request->cache_dir, 0700) != 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear la caché %s", request->cache_dir);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo crear la caché %s", request->cache_dir);
         g_ptr_array_free(videos, TRUE);
         return FALSE;
     }
@@ -338,7 +339,7 @@ gboolean index_folder(IndexRequest *request, GError **error) {
     };
     GError *transcribe_error = NULL;
     if (!transcribe_indexed(&transcribe, &transcribe_error)) {
-        report(request, transcribe_error != NULL ? transcribe_error->message : "No se pudo transcribir el audio.", 1.0);
+        report(request, gtklip_ui_error("transcribe", transcribe_error, "No se pudo transcribir el audio."), 1.0);
         g_clear_error(&transcribe_error);
         return TRUE;
     }
@@ -350,18 +351,18 @@ gboolean index_videos(IndexRequest *request, GPtrArray *videos, GError **error) 
     request->videos_failed = 0;
     request->frames_indexed = 0;
     if (videos == NULL || videos->len == 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No elegiste videos para indexar.");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_USER, "No elegiste videos para indexar.");
         return FALSE;
     }
     if (g_mkdir_with_parents(request->cache_dir, 0700) != 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear la caché %s", request->cache_dir);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo crear la caché %s", request->cache_dir);
         return FALSE;
     }
     if (!load_vision(request, error)) {
         return FALSE;
     }
     if (cancelled(request)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "Indexado cancelado");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Indexado cancelado");
         return FALSE;
     }
     return index_video_list(request, videos, TRUE, error);

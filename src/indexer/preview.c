@@ -32,7 +32,7 @@ char *gtklip_preview_path(const char *cache_dir, const char *file_path, double t
 
 char *gtklip_preview_ensure(const char *cache_dir, const char *file_path, double timestamp_seconds, GError **error) {
     if (cache_dir == NULL || cache_dir[0] == '\0' || file_path == NULL || file_path[0] == '\0') {
-        g_set_error(error, GTKLIP_ERROR, 1, "Falta la ruta del video o de la caché");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_PREVIEW, "Falta la ruta del video o de la caché");
         return NULL;
     }
     g_autofree char *path = gtklip_preview_path(cache_dir, file_path, timestamp_seconds);
@@ -46,7 +46,7 @@ char *gtklip_preview_ensure(const char *cache_dir, const char *file_path, double
 
     g_autofree char *dir = g_path_get_dirname(path);
     if (g_mkdir_with_parents(dir, 0700) != 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear %s", dir);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo crear %s", dir);
         return NULL;
     }
 
@@ -71,13 +71,13 @@ char *gtklip_preview_ensure(const char *cache_dir, const char *file_path, double
     if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
         g_unlink(partial);
         g_autofree char *detail = tail(stderr_buf, 400);
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no pudo armar el clip (%s): %s", file_path,
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_PREVIEW, "ffmpeg no pudo armar el clip (%s): %s", file_path,
                     detail[0] != '\0' ? detail : "sin mensaje");
         return NULL;
     }
     if (g_rename(partial, path) != 0) {
         g_unlink(partial);
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo guardar el clip en %s", path);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo guardar el clip en %s", path);
         return NULL;
     }
     return g_steal_pointer(&path);

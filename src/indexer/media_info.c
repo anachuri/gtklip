@@ -81,7 +81,7 @@ gboolean gtklip_media_info_read(const char *path, GtklipMediaInfo *info, GError 
     info->duration_seconds = -1.0;
     GStatBuf st;
     if (g_stat(path, &st) != 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo leer %s", path);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ, "No se pudo leer %s", path);
         return FALSE;
     }
     info->size_bytes = (gint64)st.st_size;

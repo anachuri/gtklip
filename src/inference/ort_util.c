@@ -21,7 +21,7 @@ static gboolean ort_ok(const OrtApi *api, OrtStatus *status, GError **error) {
     if (status == NULL) {
         return TRUE;
     }
-    g_set_error(error, GTKLIP_ERROR, 1, "ONNX Runtime: %s", api->GetErrorMessage(status));
+    g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "ONNX Runtime: %s", api->GetErrorMessage(status));
     api->ReleaseStatus(status);
     return FALSE;
 }
@@ -52,7 +52,7 @@ static gboolean output_meta(OrtModel *model, size_t index, ONNXTensorElementData
             api->ReleaseStatus(status);
         }
         api->ReleaseTypeInfo(info);
-        g_set_error(error, GTKLIP_ERROR, 1, "La salida %zu del modelo no es un tensor", index);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "La salida %zu del modelo no es un tensor", index);
         return FALSE;
     }
     if (!ort_ok(api, api->GetTensorElementType(tensor, type), error)) {
@@ -65,7 +65,7 @@ static gboolean output_meta(OrtModel *model, size_t index, ONNXTensorElementData
     }
     if (*n_dims > 4) {
         api->ReleaseTypeInfo(info);
-        g_set_error(error, GTKLIP_ERROR, 1, "La salida %zu tiene rango %zu", index, *n_dims);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "La salida %zu tiene rango %zu", index, *n_dims);
         return FALSE;
     }
     if (*n_dims > 0 && !ort_ok(api, api->GetDimensions(tensor, dims, *n_dims), error)) {
@@ -111,7 +111,7 @@ static int find_embed_output(OrtModel *model, GError **error) {
     for (size_t i = 0; i < model->n_outputs; i++) {
         g_string_append_printf(list, "%s%s", i == 0 ? "" : ", ", model->output_names[i]);
     }
-    g_set_error(error, GTKLIP_ERROR, 1,
+    g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME,
                 "El modelo no expone un embedding de %d dimensiones (salidas: %s)", GTKLIP_EMBED_DIM, list->str);
     g_string_free(list, TRUE);
     return -1;
@@ -120,12 +120,12 @@ static int find_embed_output(OrtModel *model, GError **error) {
 OrtModel *ort_model_load(const char *path, GError **error) {
     const OrtApiBase *base = OrtGetApiBase();
     if (base == NULL) {
-        g_set_error(error, GTKLIP_ERROR, 1, "OrtGetApiBase devolvió NULL");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "OrtGetApiBase devolvió NULL");
         return NULL;
     }
     const OrtApi *api = base->GetApi(ORT_API_VERSION);
     if (api == NULL) {
-        g_set_error(error, GTKLIP_ERROR, 1, "Esta versión de ONNX Runtime no ofrece ORT_API_VERSION %u",
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "Esta versión de ONNX Runtime no ofrece ORT_API_VERSION %u",
                     (unsigned)ORT_API_VERSION);
         return NULL;
     }
@@ -256,7 +256,7 @@ gboolean ort_model_input_shape(const OrtModel *model, const char *name, int64_t 
         }
     }
     if (index == model->n_inputs) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El modelo no tiene la entrada '%s'", name);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El modelo no tiene la entrada '%s'", name);
         return FALSE;
     }
 
@@ -272,7 +272,7 @@ gboolean ort_model_input_shape(const OrtModel *model, const char *name, int64_t 
     size_t n_dims = 0;
     gboolean ok = ort_ok(api, api->GetDimensionsCount(info, &n_dims), error);
     if (ok && n_dims > 4) {
-        g_set_error(error, GTKLIP_ERROR, 1, "La entrada '%s' tiene rango %zu", name, n_dims);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "La entrada '%s' tiene rango %zu", name, n_dims);
         ok = FALSE;
     }
     if (ok && n_dims > 0) {
@@ -309,7 +309,7 @@ static gboolean run_primary(OrtModel *model, const OrtFeed *feeds, size_t n_feed
             feed = &feeds[0];
         }
         if (feed == NULL) {
-            g_set_error(error, GTKLIP_ERROR, 1, "Falta el tensor de entrada '%s'", model->input_names[i]);
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "Falta el tensor de entrada '%s'", model->input_names[i]);
             goto done;
         }
         names[i] = model->input_names[i];
@@ -338,7 +338,7 @@ static gboolean run_primary(OrtModel *model, const OrtFeed *feeds, size_t n_feed
     gboolean meta_ok = ort_ok(api, api->GetDimensionsCount(info, &n_dims), error) &&
                        ort_ok(api, api->GetTensorElementType(info, &type), error);
     if (meta_ok && n_dims > 4) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El embedding tiene rango %zu", n_dims);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El embedding tiene rango %zu", n_dims);
         meta_ok = FALSE;
     }
     if (meta_ok && n_dims > 0) {
@@ -349,7 +349,7 @@ static gboolean run_primary(OrtModel *model, const OrtFeed *feeds, size_t n_feed
         goto done;
     }
     if (type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El embedding no es float32 (tipo ONNX %d)", (int)type);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El embedding no es float32 (tipo ONNX %d)", (int)type);
         goto done;
     }
     for (size_t i = 0; i < 4; i++) {
@@ -358,14 +358,14 @@ static gboolean run_primary(OrtModel *model, const OrtFeed *feeds, size_t n_feed
     int64_t count = 1;
     for (size_t i = 0; i < n_dims; i++) {
         if (dims[i] <= 0 || count > INT64_MAX / dims[i]) {
-            g_set_error(error, GTKLIP_ERROR, 1, "Dimensión de salida inválida");
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "Dimensión de salida inválida");
             goto done;
         }
         count *= dims[i];
         dims_out[i] = dims[i];
     }
     if ((uint64_t)count > G_MAXSIZE / sizeof(float)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El embedding no entra en memoria");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El embedding no entra en memoria");
         goto done;
     }
     float *data = NULL;
@@ -407,7 +407,7 @@ gboolean ort_model_embed(OrtModel *model, const OrtFeed *feeds, size_t n_feeds, 
     }
     if (count != GTKLIP_EMBED_DIM) {
         g_autofree char *shape = shape_string(dims, rank);
-        g_set_error(error, GTKLIP_ERROR, 1, "Se esperaban %d floats y la salida tiene forma %s", GTKLIP_EMBED_DIM,
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "Se esperaban %d floats y la salida tiene forma %s", GTKLIP_EMBED_DIM,
                     shape);
         g_free(data);
         return FALSE;

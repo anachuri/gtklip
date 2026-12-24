@@ -34,16 +34,16 @@ void clip_vision_free(ClipVision *vision) {
 
 static float *preprocess_pixbuf(GdkPixbuf *pixbuf, GError **error) {
     if (gdk_pixbuf_get_colorspace(pixbuf) != GDK_COLORSPACE_RGB || gdk_pixbuf_get_bits_per_sample(pixbuf) != 8) {
-        g_set_error(error, GTKLIP_ERROR, 1, "La imagen no es RGB de 8 bits");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_IMAGE_READ, "La imagen no es RGB de 8 bits");
         return NULL;
     }
     int channels = gdk_pixbuf_get_n_channels(pixbuf);
     if (channels != 3 && channels != 4) {
-        g_set_error(error, GTKLIP_ERROR, 1, "La imagen tiene %d canales", channels);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_IMAGE_READ, "La imagen tiene %d canales", channels);
         return NULL;
     }
     if (gdk_pixbuf_get_width(pixbuf) != 224 || gdk_pixbuf_get_height(pixbuf) != 224) {
-        g_set_error(error, GTKLIP_ERROR, 1, "Se esperaba una imagen de 224x224");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_IMAGE_READ, "Se esperaba una imagen de 224x224");
         return NULL;
     }
 
@@ -72,7 +72,7 @@ static GdkPixbuf *cover_square(GdkPixbuf *src, GError **error) {
         return g_object_ref(src);
     }
     if (sw <= 0 || sh <= 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "La imagen no tiene tamaño");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_IMAGE_READ, "La imagen no tiene tamaño");
         return NULL;
     }
     double scale = MAX((double)224 / (double)sw, (double)224 / (double)sh);
@@ -80,7 +80,7 @@ static GdkPixbuf *cover_square(GdkPixbuf *src, GError **error) {
     int nh = MAX(224, (int)((double)sh * scale + 0.999));
     GdkPixbuf *scaled = gdk_pixbuf_scale_simple(src, nw, nh, GDK_INTERP_BILINEAR);
     if (scaled == NULL) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo escalar la imagen a 224x224");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_IMAGE_READ, "No se pudo escalar la imagen a 224x224");
         return NULL;
     }
     int x = MAX(0, (gdk_pixbuf_get_width(scaled) - 224) / 2);
@@ -88,7 +88,7 @@ static GdkPixbuf *cover_square(GdkPixbuf *src, GError **error) {
     GdkPixbuf *crop = gdk_pixbuf_new(GDK_COLORSPACE_RGB, gdk_pixbuf_get_has_alpha(scaled), 8, 224, 224);
     if (crop == NULL) {
         g_object_unref(scaled);
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo recortar la imagen a 224x224");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_IMAGE_READ, "No se pudo recortar la imagen a 224x224");
         return NULL;
     }
     gdk_pixbuf_fill(crop, 0x000000ff);

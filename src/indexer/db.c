@@ -10,7 +10,7 @@ struct GtklipDb {
 };
 
 static gboolean db_fail(GtklipDb *db, int rc, GError **error) {
-    g_set_error(error, GTKLIP_ERROR, rc, "SQLite: %s", sqlite3_errmsg(db->db));
+    g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_DB, "SQLite (%d): %s", rc, sqlite3_errmsg(db->db));
     return FALSE;
 }
 
@@ -18,7 +18,8 @@ static gboolean db_exec(GtklipDb *db, const char *sql, GError **error) {
     char *errmsg = NULL;
     int rc = sqlite3_exec(db->db, sql, NULL, NULL, &errmsg);
     if (rc != SQLITE_OK) {
-        g_set_error(error, GTKLIP_ERROR, rc, "SQLite: %s", errmsg != NULL ? errmsg : sqlite3_errmsg(db->db));
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_DB, "SQLite (%d): %s", rc,
+                    errmsg != NULL ? errmsg : sqlite3_errmsg(db->db));
         sqlite3_free(errmsg);
         return FALSE;
     }
@@ -28,7 +29,7 @@ static gboolean db_exec(GtklipDb *db, const char *sql, GError **error) {
 GtklipDb *db_init(const char *path, GError **error) {
     g_autofree char *parent = g_path_get_dirname(path);
     if (g_mkdir_with_parents(parent, 0700) != 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear el directorio de datos %s", parent);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo crear el directorio de datos %s", parent);
         return NULL;
     }
 
@@ -36,7 +37,7 @@ GtklipDb *db_init(const char *path, GError **error) {
     int flags = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX;
     int rc = sqlite3_open_v2(path, &db->db, flags, NULL);
     if (rc != SQLITE_OK) {
-        g_set_error(error, GTKLIP_ERROR, rc, "No se pudo abrir %s: %s", path,
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_DB, "No se pudo abrir %s (%d): %s", path, rc,
                     db->db != NULL ? sqlite3_errmsg(db->db) : "sqlite3_open_v2");
         db_close(db);
         return NULL;
@@ -253,7 +254,7 @@ GPtrArray *db_get_all_embeddings(GtklipDb *db, GError **error) {
         int nbytes = sqlite3_column_bytes(stmt, 2);
         if (video == NULL || thumb == NULL || blob == NULL || nbytes <= 0 ||
             (nbytes % (int)sizeof(float)) != 0) {
-            g_set_error(error, GTKLIP_ERROR, 1, "Fila de embedding inválida en la base");
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_DB, "Fila de embedding inválida en la base");
             sqlite3_finalize(stmt);
             for (guint i = 0; i < rows->len; i++) {
                 gtklip_embedding_free(rows->pdata[i]);

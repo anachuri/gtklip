@@ -79,7 +79,7 @@ static gboolean lookup_id(MclipVocab *vocab, const char *token, int64_t *id) {
 
 static gboolean require_special(MclipVocab *vocab, const char *token, int64_t *id, GError **error) {
     if (!lookup_id(vocab, token, id)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El vocabulario no tiene el token %s", token);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El vocabulario no tiene el token %s", token);
         return FALSE;
     }
     return TRUE;
@@ -289,7 +289,7 @@ static float *load_dense(const char *path, GError **error) {
         return NULL;
     }
     if (length != MCLIP_DENSE_FLOATS * sizeof(float)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "%s debería tener %zu bytes (matriz %d×%d)", path,
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "%s debería tener %zu bytes (matriz %d×%d)", path,
                     MCLIP_DENSE_FLOATS * sizeof(float), GTKLIP_EMBED_DIM, MCLIP_HIDDEN);
         g_free(contents);
         return NULL;
@@ -308,7 +308,7 @@ MclipText *mclip_text_create(const char *model_path, const char *vocab_path, con
         return NULL;
     }
     if (!ort_model_has_input(text->model, "input_ids") || !ort_model_has_input(text->model, "attention_mask")) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El modelo de texto no tiene input_ids y attention_mask");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El modelo de texto no tiene input_ids y attention_mask");
         mclip_text_free(text);
         return NULL;
     }
@@ -320,7 +320,7 @@ MclipText *mclip_text_create(const char *model_path, const char *vocab_path, con
     }
     if (rank >= 2 && shape[1] > 0) {
         if (shape[1] > MCLIP_MAX_LEN) {
-            g_set_error(error, GTKLIP_ERROR, 1, "El modelo fija la secuencia en %lld, el máximo es %d",
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El modelo fija la secuencia en %lld, el máximo es %d",
                         (long long)shape[1], MCLIP_MAX_LEN);
             mclip_text_free(text);
             return NULL;
@@ -400,7 +400,7 @@ gboolean mclip_text_embed(MclipText *text, const char *query, float *out_embed, 
         }
     }
     if (seq > MCLIP_MAX_LEN) {
-        g_set_error(error, GTKLIP_ERROR, 1, "La secuencia del modelo (%d) supera %d", seq, MCLIP_MAX_LEN);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "La secuencia del modelo (%d) supera %d", seq, MCLIP_MAX_LEN);
         return FALSE;
     }
 
@@ -410,7 +410,7 @@ gboolean mclip_text_embed(MclipText *text, const char *query, float *out_embed, 
     size_t n_feeds = 0;
     size_t n_inputs = ort_model_input_count(text->model);
     if (n_inputs > G_N_ELEMENTS(feeds)) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El modelo de texto tiene demasiadas entradas");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "El modelo de texto tiene demasiadas entradas");
         return FALSE;
     }
     for (size_t i = 0; i < n_inputs; i++) {
@@ -428,7 +428,7 @@ gboolean mclip_text_embed(MclipText *text, const char *query, float *out_embed, 
         } else if (g_strcmp0(name, "token_type_ids") == 0) {
             feed->data = zeros;
         } else {
-            g_set_error(error, GTKLIP_ERROR, 1, "Entrada ONNX no soportada: %s", name);
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "Entrada ONNX no soportada: %s", name);
             return FALSE;
         }
         feed->nbytes = (size_t)seq * sizeof(int64_t);
@@ -464,7 +464,7 @@ gboolean mclip_text_embed(MclipText *text, const char *query, float *out_embed, 
     if (hidden_dim != MCLIP_HIDDEN || out_seq != seq) {
         g_autofree char *shape_text = g_strdup_printf("[%lld, %lld, %lld, %lld]", (long long)dims[0], (long long)dims[1],
                                                       (long long)dims[2], (long long)dims[3]);
-        g_set_error(error, GTKLIP_ERROR, 1, "Salida de texto inesperada %s", shape_text);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "Salida de texto inesperada %s", shape_text);
         g_free(hidden);
         return FALSE;
     }

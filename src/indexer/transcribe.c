@@ -82,7 +82,7 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
         if (cancelled(request)) {
             g_object_unref(input);
             g_ptr_array_free(all, TRUE);
-            g_set_error(error, GTKLIP_ERROR, 1, "Transcripción cancelada");
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Transcripción cancelada");
             return FALSE;
         }
         gint64 start = cursor == 0 ? 0 : cursor - GTKLIP_OVERLAP_SAMPLES;
@@ -113,7 +113,7 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
             if (local != NULL) {
                 g_propagate_error(error, local);
             } else {
-                g_set_error(error, GTKLIP_ERROR, 1, "El audio quedó incompleto al leerlo");
+                g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_AUDIO_TRANSCRIBE, "El audio quedó incompleto al leerlo");
             }
             return FALSE;
         }
@@ -172,11 +172,17 @@ static gboolean grab_thumb(const char *file_path, double seconds, const char *jp
 }
 
 static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, GError **error) {
+    if (request->models_dir == NULL) {
+        request->model_missing = TRUE;
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VOICE_MISSING,
+                    "Falta models/ggml-base.bin (GTKLIP_MODEL_DIR no encontrado).");
+        return FALSE;
+    }
     g_autofree char *model_path = g_build_filename(request->models_dir, "ggml-base.bin", NULL);
     if (!g_file_test(model_path, G_FILE_TEST_IS_REGULAR)) {
         request->model_missing = TRUE;
-        g_set_error(error, GTKLIP_ERROR, 1,
-                    "Falta models/ggml-base.bin. Ejecutá scripts/fetch-deps.sh y después Transcribir audio.");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VOICE_MISSING,
+                    "Falta models/ggml-base.bin en %s. Ejecutá scripts/fetch-deps.sh.", request->models_dir);
         return FALSE;
     }
 
@@ -191,7 +197,7 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
     for (guint v = 0; v < total; v++) {
         if (cancelled(request)) {
             whisper_rt_close(model);
-            g_set_error(error, GTKLIP_ERROR, 1, "Transcripción cancelada");
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Transcripción cancelada");
             return FALSE;
         }
         const char *video = videos->pdata[v];
@@ -329,7 +335,7 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
 
     whisper_rt_close(model);
     if (request->videos_ok == 0 && request->videos_failed > 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo transcribir ningún archivo. %s",
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_AUDIO_TRANSCRIBE, "No se pudo transcribir ningún archivo. %s",
                     first_error != NULL ? first_error : "");
         return FALSE;
     }
@@ -367,7 +373,7 @@ gboolean transcribe_videos(TranscribeRequest *request, GPtrArray *videos, GError
     request->segments = 0;
     request->model_missing = FALSE;
     if (videos == NULL || videos->len == 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No elegiste archivos para transcribir.");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_USER, "No elegiste archivos para transcribir.");
         return FALSE;
     }
     return transcribe_list(request, videos, error);

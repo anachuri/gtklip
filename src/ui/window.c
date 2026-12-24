@@ -222,9 +222,7 @@ static void open_video(AppState *state, const SearchHit *hit) {
         g_autofree char *message = g_strdup_printf("Abriendo %s en %s", base, ts);
         set_status(state, message);
     } else {
-        g_autofree char *message =
-            g_strdup_printf("No se pudo abrir el video: %s", error != NULL ? error->message : "error desconocido");
-        set_status(state, message);
+        set_status(state, gtklip_ui_error("open", error, "No se pudo abrir el archivo con un reproductor."));
         g_clear_error(&error);
     }
 }
@@ -336,7 +334,7 @@ static gpointer cut_thread(gpointer data) {
     GError *error = NULL;
     gboolean ok = gtklip_cut_copy(job->source, job->dest, job->start, job->duration, job->until_end, job->cancel, &error);
     job->ok = ok;
-    job->error = error != NULL ? g_strdup(error->message) : NULL;
+    job->error = ok ? NULL : g_strdup(gtklip_ui_error("cut", error, "No se pudo guardar el recorte del video."));
     g_clear_error(&error);
     g_idle_add(cut_done, job);
     return NULL;
@@ -579,8 +577,7 @@ static void preview_show(AppState *state, GtkWidget *button, const char *path) {
     GError *error = NULL;
     GdkPixbufAnimation *anim = gdk_pixbuf_animation_new_from_file(path, &error);
     if (anim == NULL) {
-        g_autofree char *message = g_strdup_printf("No se pudo leer el clip: %s", error->message);
-        set_status(state, message);
+        set_status(state, gtklip_ui_error("preview", error, "No se pudo mostrar la vista previa del video."));
         g_clear_error(&error);
         return;
     }
@@ -648,7 +645,9 @@ static gpointer preview_thread(gpointer data) {
         path = gtklip_preview_ensure(job->state->cache_dir, hit->file_path, hit->timestamp_seconds, &error);
     }
     job->path = path;
-    job->error = error != NULL ? g_strdup(error->message) : NULL;
+    job->error = path == NULL && error != NULL
+                     ? g_strdup(gtklip_ui_error("preview", error, "No se pudo generar la vista previa del video."))
+                     : NULL;
     g_clear_error(&error);
     g_idle_add(preview_done, job);
     return NULL;
@@ -832,7 +831,8 @@ static void refresh_idle_status(AppState *state) {
     }
     if (!ready) {
         if (state->models_dir == NULL) {
-            set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh y volvé a abrir la app.");
+            set_status(state,
+                       "Faltan los archivos necesarios para analizar imágenes y texto. Reinstalá la aplicación o verificá la instalación.");
         } else {
             set_status(state, "Seleccioná videos o audios. Después elegí frames, texto o ambos.");
         }
@@ -911,7 +911,8 @@ static gpointer process_selected_thread(gpointer data) {
         if (videos->len == 0) {
             if (job == JOB_FRAMES) {
                 ok = FALSE;
-                g_set_error(&error, GTKLIP_ERROR, 1, "Esos archivos son de audio y no tienen frames. Elegí Solo texto.");
+                g_set_error(&error, GTKLIP_ERROR, GTKLIP_ERR_USER,
+                            "Esos archivos son de audio y no tienen frames. Elegí Solo texto.");
             }
         } else {
             IndexRequest request = {
@@ -948,9 +949,9 @@ static gpointer process_selected_thread(gpointer data) {
         };
         if (!transcribe_videos(&request, picked, &error)) {
             if (indexed) {
+                const char *reason = gtklip_ui_error("transcribe", error, "No se pudo transcribir el audio.");
                 GError *wrapped = NULL;
-                g_set_error(&wrapped, GTKLIP_ERROR, 1, "Los frames quedaron guardados. La transcripción falló: %s",
-                            error != NULL ? error->message : "error desconocido");
+                g_set_error(&wrapped, GTKLIP_ERROR, GTKLIP_ERR_USER, "Los frames quedaron guardados. %s", reason);
                 g_clear_error(&error);
                 error = wrapped;
             }
@@ -963,7 +964,7 @@ static gpointer process_selected_thread(gpointer data) {
     g_mutex_lock(&state->mu);
     state->worker_ok = ok;
     g_free(state->worker_error);
-    state->worker_error = error != NULL ? g_strdup(error->message) : NULL;
+    state->worker_error = ok ? NULL : g_strdup(gtklip_ui_error("index", error, "No se pudo completar el indexado."));
     if (!ok && state->worker_status == NULL && state->worker_error != NULL) {
         state->worker_status = g_strdup(state->worker_error);
     }
@@ -1025,7 +1026,10 @@ static gpointer search_thread(gpointer data) {
     state->worker_ok = ok;
     state->hits = hits;
     g_free(state->worker_error);
-    state->worker_error = error != NULL ? g_strdup(error->message) : NULL;
+    const char *search_fallback =
+        state->worker_mode == SEARCH_IMAGE ? "No se pudo usar esa imagen. Probá con otro archivo JPG o PNG."
+                                           : "No se pudo completar la búsqueda.";
+    state->worker_error = ok ? NULL : g_strdup(gtklip_ui_error("search", error, search_fallback));
     state->worker_fraction = 1.0;
     state->worker_done = TRUE;
     g_mutex_unlock(&state->mu);
@@ -1232,7 +1236,9 @@ static void on_search_full(const char *query, AppState *state, gboolean force) {
         gtk_widget_remove_css_class(state->mode_image, "suggested-action");
     }
     if (state->search_mode == SEARCH_FRAMES && state->models_dir == NULL) {
-        set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh.");
+        g_warning("[models] No se encontraron los modelos CLIP. Ejecutá scripts/fetch-deps.sh o definí GTKLIP_MODEL_DIR.");
+        set_status(state,
+                   "Faltan los archivos necesarios para analizar imágenes y texto. Reinstalá la aplicación o verificá la instalación.");
         return;
     }
     if (state->thread != NULL) {
@@ -1427,7 +1433,9 @@ static void on_image_clicked(GtkButton *button, gpointer user_data) {
         return;
     }
     if (state->models_dir == NULL) {
-        set_status(state, "Faltan los modelos CLIP. Ejecutá scripts/fetch-deps.sh.");
+        g_warning("[models] No se encontraron los modelos CLIP. Ejecutá scripts/fetch-deps.sh o definí GTKLIP_MODEL_DIR.");
+        set_status(state,
+                   "Faltan los archivos necesarios para analizar imágenes y texto. Reinstalá la aplicación o verificá la instalación.");
         return;
     }
     if (db_frame_count(state->db) <= 0) {
@@ -1643,6 +1651,9 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     AppState *state = g_new0(AppState, 1);
     g_mutex_init(&state->mu);
     state->models_dir = gtklip_models_dir();
+    if (state->models_dir == NULL) {
+        g_warning("[models] No se encontraron los modelos CLIP. Ejecutá scripts/fetch-deps.sh o definí GTKLIP_MODEL_DIR.");
+    }
     state->cache_dir = gtklip_cache_dir();
     g_mkdir_with_parents(state->cache_dir, 0700);
 
@@ -1734,7 +1745,7 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_window_set_child(GTK_WINDOW(window), root);
 
     if (state->db == NULL) {
-        set_status(state, error != NULL ? error->message : "No se pudo abrir la base de datos.");
+        set_status(state, gtklip_ui_error("db", error, "No se pudo acceder al índice guardado."));
         gtklip_search_bar_set_enabled(state->search, FALSE);
         g_clear_error(&error);
     } else {

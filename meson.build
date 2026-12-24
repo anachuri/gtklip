@@ -102,6 +102,14 @@ test_cosine = executable(
 )
 test('cosine', test_cosine, suite: 'fast')
 
+test_errors = executable(
+  'test_errors',
+  sources: ['tests/test_errors.c', 'src/common.c'],
+  include_directories: inc,
+  dependencies: [glib, libm],
+)
+test('errors', test_errors, suite: 'fast')
+
 test_color = executable(
   'test_color_scheme',
   sources: ['tests/test_color_scheme.c', 'src/ui/color_scheme.c'],

@@ -27,7 +27,7 @@ static int cmp_score_desc(gconstpointer a, gconstpointer b) {
 
 GPtrArray *search_by_embedding(const float *query_embed, GtklipDb *db, int limit, GError **error) {
     if (query_embed == NULL) {
-        g_set_error(error, GTKLIP_ERROR, 1, "Falta el embedding de la consulta");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_SEARCH, "Falta el embedding de la consulta");
         return NULL;
     }
     if (limit <= 0) {
@@ -43,7 +43,8 @@ GPtrArray *search_by_embedding(const float *query_embed, GtklipDb *db, int limit
     for (guint i = 0; i < rows->len; i++) {
         GtklipEmbedding *row = rows->pdata[i];
         if (row->embedding_dim != GTKLIP_EMBED_DIM) {
-            g_set_error(error, GTKLIP_ERROR, 1, "El índice tiene embeddings de %d dimensiones, se esperaban %d",
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_DB,
+                        "El índice tiene embeddings de %d dimensiones, se esperaban %d",
                         row->embedding_dim, GTKLIP_EMBED_DIM);
             for (guint j = 0; j < hits->len; j++) {
                 search_hit_free(hits->pdata[j]);

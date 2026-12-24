@@ -32,11 +32,11 @@ static char *tail(const char *text, gsize max_len) {
 gboolean frame_extractor_extract(const char *file_path, const char *out_dir, double interval_seconds,
                                  GPtrArray **out_frames, GError **error) {
     if (interval_seconds <= 0.0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "El intervalo de frames tiene que ser positivo");
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ, "El intervalo de frames tiene que ser positivo");
         return FALSE;
     }
     if (g_mkdir_with_parents(out_dir, 0700) != 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "No se pudo crear %s", out_dir);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_STORAGE, "No se pudo crear %s", out_dir);
         return FALSE;
     }
 
@@ -62,7 +62,7 @@ gboolean frame_extractor_extract(const char *file_path, const char *out_dir, dou
     }
     if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
         g_autofree char *detail = tail(stderr_buf, 600);
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no pudo leer el video (%s): %s", file_path,
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ, "ffmpeg no pudo leer el video (%s): %s", file_path,
                     detail[0] != '\0' ? detail : "sin mensaje");
         return FALSE;
     }
@@ -82,7 +82,7 @@ gboolean frame_extractor_extract(const char *file_path, const char *out_dir, dou
     g_ptr_array_sort(names, cmp_path);
 
     if (names->len == 0) {
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg no generó frames para %s", file_path);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ, "ffmpeg no generó frames para %s", file_path);
         g_ptr_array_free(names, TRUE);
         return FALSE;
     }
@@ -100,8 +100,8 @@ gboolean frame_extractor_extract(const char *file_path, const char *out_dir, dou
         cursor = end;
     }
     if (times->len != names->len) {
-        g_set_error(error, GTKLIP_ERROR, 1, "ffmpeg devolvió %u frames y %u tiempos para %s", names->len, times->len,
-                    file_path);
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ, "ffmpeg devolvió %u frames y %u tiempos para %s",
+                    names->len, times->len, file_path);
         g_array_free(times, TRUE);
         g_ptr_array_free(names, TRUE);
         return FALSE;
