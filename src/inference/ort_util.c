@@ -117,6 +117,21 @@ static int find_embed_output(OrtModel *model, GError **error) {
     return -1;
 }
 
+/* CreateSession takes char* paths on Linux but wchar_t* on Windows. */
+static gboolean ort_create_session(OrtModel *model, const char *path, GError **error) {
+#ifdef G_OS_WIN32
+    g_autofree gunichar2 *wpath = g_utf8_to_utf16(path, -1, NULL, NULL, NULL);
+    if (wpath == NULL) {
+        g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_MODEL_RUNTIME, "La ruta del modelo no es UTF-8 válida");
+        return FALSE;
+    }
+    OrtStatus *status = model->api->CreateSession(model->env, (const wchar_t *)wpath, model->options, &model->session);
+#else
+    OrtStatus *status = model->api->CreateSession(model->env, path, model->options, &model->session);
+#endif
+    return ort_ok(model->api, status, error);
+}
+
 OrtModel *ort_model_load(const char *path, GError **error) {
     const OrtApiBase *base = OrtGetApiBase();
     if (base == NULL) {
@@ -146,7 +161,7 @@ OrtModel *ort_model_load(const char *path, GError **error) {
     }
     if (!ort_ok(api, api->SetIntraOpNumThreads(model->options, threads), error) ||
         !ort_ok(api, api->SetSessionGraphOptimizationLevel(model->options, ORT_ENABLE_EXTENDED), error) ||
-        !ort_ok(api, api->CreateSession(model->env, path, model->options, &model->session), error) ||
+        !ort_create_session(model, path, error) ||
         !ort_ok(api, api->GetAllocatorWithDefaultOptions(&model->allocator), error) ||
         !ort_ok(api, api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &model->memory_info), error)) {
         ort_model_free(model);

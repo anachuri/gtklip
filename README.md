@@ -81,7 +81,23 @@ meson setup build --buildtype=release
 meson compile -C build
 ```
 
-Los modelos se buscan en este orden: `$GTKLIP_MODEL_DIR`, `./models`, y `../models` respecto del ejecutable (sirve cuando se corre `./build/gtklip`).
+Los modelos se buscan en este orden: `$GTKLIP_MODEL_DIR`, `./models`, la carpeta de datos del usuario (`~/.local/share/gtklip/models` en Linux, `%LOCALAPPDATA%\gtklip\models` en Windows), y `../models` respecto del ejecutable (sirve cuando se corre `./build/gtklip`). Si no están en ninguna de esas rutas, la primera ejecución ofrece descargarlos sola con verificación SHA-256.
+
+## Compilar en Windows
+
+El mismo repo compila en Windows con MSYS2 (entorno UCRT64):
+
+```sh
+pacman -S mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-meson \
+  mingw-w64-ucrt-x86_64-gtk4 mingw-w64-ucrt-x86_64-libsoup3 \
+  mingw-w64-ucrt-x86_64-sqlite3 mingw-w64-ucrt-x86_64-ffmpeg \
+  mingw-w64-ucrt-x86_64-ntldd mingw-w64-ucrt-x86_64-curl
+./scripts/fetch-deps.sh   # detecta MSYS2 y baja el ONNX Runtime de Windows
+meson setup build --buildtype=release
+meson compile -C build
+```
+
+`scripts/package-windows.sh` arma `dist/windows/gtklip` con `gtklip.exe`, sus DLL y `ffmpeg.exe`/`ffprobe.exe` al lado del ejecutable (GLib los busca ahí automáticamente). `packaging/windows/gtklip.iss` genera el instalador con Inno Setup, y `.github/workflows/windows.yml` compila todo esto en CI en cada push.
 
 La base queda en `$XDG_DATA_HOME/gtklip/index.sqlite` (normalmente `~/.local/share/gtklip/`). Los JPEG de los frames van a `$XDG_CACHE_HOME/gtklip/frames/`. Se pueden pisar con `GTKLIP_DB` y `GTKLIP_CACHE`.
 

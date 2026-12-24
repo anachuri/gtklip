@@ -38,6 +38,8 @@ if not sqlite.found()
   error('No se encontró SQLite. Instalá libsqlite3-dev (pkg-config sqlite3) o libsqlite3.so.0.')
 endif
 
+is_windows = host_machine.system() == 'windows'
+
 ort = dependency('onnxruntime', required: false)
 if not ort.found()
   ort = dependency('libonnxruntime', required: false)
@@ -45,14 +47,26 @@ endif
 ort_rpath = ''
 if not ort.found()
   ort_libdir = meson.current_source_dir() / 'third_party' / 'onnxruntime' / 'lib'
-  if not fs.exists('third_party/onnxruntime/lib/libonnxruntime.so')
+  if is_windows
+    ort_libfile = 'onnxruntime.dll'
+  else
+    ort_libfile = 'libonnxruntime.so'
+  endif
+  if not fs.exists('third_party/onnxruntime/lib' / ort_libfile)
     error('No se encontró ONNX Runtime. Instalá un .pc onnxruntime o ejecutá scripts/fetch-deps.sh.')
   endif
-  ort = declare_dependency(
-    include_directories: include_directories('third_party/onnxruntime/include'),
-    link_args: ['-L' + ort_libdir, '-lonnxruntime'],
-  )
-  ort_rpath = ort_libdir
+  if is_windows
+    ort = declare_dependency(
+      include_directories: include_directories('third_party/onnxruntime/include'),
+      link_args: ['-L' + ort_libdir, '-l:onnxruntime.dll'],
+    )
+  else
+    ort = declare_dependency(
+      include_directories: include_directories('third_party/onnxruntime/include'),
+      link_args: ['-L' + ort_libdir, '-lonnxruntime'],
+    )
+    ort_rpath = ort_libdir
+  endif
 endif
 
 inc = include_directories('src')
@@ -96,6 +110,7 @@ executable(
   include_directories: inc,
   dependencies: [gtk, pixbuf, glib, sqlite, soup, ort, whisper, libm],
   build_rpath: ort_rpath,
+  gui_app: true,
   install: true,
 )
 

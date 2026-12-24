@@ -5,6 +5,10 @@
 
 #include <glib/gstdio.h>
 
+#ifdef G_OS_WIN32
+#include <windows.h>
+#endif
+
 static gboolean dir_has_vision_model(const char *dir) {
     if (dir == NULL || dir[0] == '\0') {
         return FALSE;
@@ -29,7 +33,16 @@ char *gtklip_models_dir(void) {
         return g_steal_pointer(&user_models);
     }
 
-    g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+    g_autofree char *exe = NULL;
+#ifdef G_OS_WIN32
+    wchar_t wexe[MAX_PATH];
+    DWORD exe_len = GetModuleFileNameW(NULL, wexe, MAX_PATH);
+    if (exe_len > 0 && exe_len < MAX_PATH) {
+        exe = g_utf16_to_utf8(wexe, -1, NULL, NULL, NULL);
+    }
+#else
+    exe = g_file_read_link("/proc/self/exe", NULL);
+#endif
     if (exe != NULL) {
         g_autofree char *exe_dir = g_path_get_dirname(exe);
         g_autofree char *sibling = g_build_filename(exe_dir, "..", "models", NULL);

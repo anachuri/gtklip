@@ -2,7 +2,6 @@
 #include "indexer/frame_extractor.h"
 
 #include <string.h>
-#include <sys/wait.h>
 
 void gtklip_frame_free(GtklipFrame *frame) {
     if (frame == NULL) {
@@ -48,8 +47,9 @@ gboolean frame_extractor_extract(const char *file_path, const char *out_dir, dou
         interval_seconds);
     g_autofree char *pattern = g_build_filename(out_dir, "frame_%06d.jpg", NULL);
 
+    /* -vsync vfr works from ffmpeg 4.x through 7.x; -fps_mode only exists since 5.1. */
     char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-y",     "-an", "-i",  (char *)file_path, "-vf",
-                    filter,   "-fps_mode", "vfr",         "-q:v",    "3",   pattern, NULL};
+                    filter,   "-vsync", "vfr",         "-q:v",    "3",   pattern, NULL};
 
     g_autofree char *stderr_buf = NULL;
     int exit_status = 0;
@@ -60,7 +60,7 @@ gboolean frame_extractor_extract(const char *file_path, const char *out_dir, dou
         g_propagate_error(error, spawn_error);
         return FALSE;
     }
-    if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
+    if (!g_spawn_check_wait_status(exit_status, NULL)) {
         g_autofree char *detail = tail(stderr_buf, 600);
         g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ, "ffmpeg no pudo leer el video (%s): %s", file_path,
                     detail[0] != '\0' ? detail : "sin mensaje");

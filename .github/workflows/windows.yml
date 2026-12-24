@@ -1,0 +1,58 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            base-devel
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-meson
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libsoup3
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-ntldd
+            mingw-w64-ucrt-x86_64-curl
+            unzip
+
+      - name: Descargar dependencias (ONNX Runtime, whisper.cpp)
+        run: sh scripts/fetch-deps.sh
+
+      - name: Compilar
+        run: |
+          meson setup build --buildtype=release
+          meson compile -C build
+
+      - name: Empaquetar
+        run: sh scripts/package-windows.sh
+
+      - name: Instalador Inno Setup
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://jrsoftware.org/download.php/is.exe" -OutFile "$env:TEMP\innosetup.exe"
+          & "$env:TEMP\innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART | Out-Null
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          & $iscc packaging\windows\gtklip.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gtklip-windows
+          path: dist/windows/

@@ -6,15 +6,37 @@ set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 mkdir -p "$root/models" "$root/third_party"
 
-ort_url="https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz"
-if [ ! -f "$root/third_party/onnxruntime/lib/libonnxruntime.so" ]; then
-  tmp=$(mktemp -d)
-  echo "Descargando ONNX Runtime 1.32.0…"
-  curl -fL --retry 3 -o "$tmp/ort.tgz" "$ort_url"
-  tar -xzf "$tmp/ort.tgz" -C "$tmp"
-  rm -rf "$root/third_party/onnxruntime"
-  mv "$tmp/onnxruntime-linux-x64-1.32.0" "$root/third_party/onnxruntime"
-  rm -rf "$tmp"
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) os=windows ;;
+  *) os=linux ;;
+esac
+
+if [ "$os" = windows ]; then
+  ort_url="https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-win-x64-1.32.0.zip"
+  if [ ! -f "$root/third_party/onnxruntime/lib/onnxruntime.dll" ]; then
+    tmp=$(mktemp -d)
+    echo "Descargando ONNX Runtime 1.32.0 (Windows)…"
+    curl -fL --retry 3 -o "$tmp/ort.zip" "$ort_url"
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "$tmp/ort.zip" -d "$tmp"
+    else
+      python3 -c "import zipfile,sys; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$tmp/ort.zip" "$tmp"
+    fi
+    rm -rf "$root/third_party/onnxruntime"
+    mv "$tmp/onnxruntime-win-x64-1.32.0" "$root/third_party/onnxruntime"
+    rm -rf "$tmp"
+  fi
+else
+  ort_url="https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz"
+  if [ ! -f "$root/third_party/onnxruntime/lib/libonnxruntime.so" ]; then
+    tmp=$(mktemp -d)
+    echo "Descargando ONNX Runtime 1.32.0…"
+    curl -fL --retry 3 -o "$tmp/ort.tgz" "$ort_url"
+    tar -xzf "$tmp/ort.tgz" -C "$tmp"
+    rm -rf "$root/third_party/onnxruntime"
+    mv "$tmp/onnxruntime-linux-x64-1.32.0" "$root/third_party/onnxruntime"
+    rm -rf "$tmp"
+  fi
 fi
 
 base="https://huggingface.co/Xenova/clip-vit-base-patch32/resolve/main"

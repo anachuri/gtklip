@@ -218,8 +218,11 @@ static void open_video(AppState *state, const SearchHit *hit) {
     }
     if (!opened) {
         g_clear_error(&error);
-        char *argv[] = {"xdg-open", hit->file_path, NULL};
-        opened = try_spawn(argv, &error);
+        /* Portable across Linux (xdg) and Windows (shell association). */
+        g_autofree char *uri = g_filename_to_uri(hit->file_path, NULL, NULL);
+        if (uri != NULL) {
+            opened = g_app_info_launch_default_for_uri(uri, NULL, &error);
+        }
     }
 
     g_autofree char *ts = format_timestamp(hit->timestamp_seconds);

@@ -7,7 +7,6 @@
 #include <glib/gstdio.h>
 
 #include <string.h>
-#include <sys/wait.h>
 
 static char *tail(const char *text, gsize max_len) {
     if (text == NULL) {
@@ -68,7 +67,7 @@ char *gtklip_preview_ensure(const char *cache_dir, const char *file_path, double
         g_propagate_error(error, spawn_error);
         return NULL;
     }
-    if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
+    if (!g_spawn_check_wait_status(exit_status, NULL)) {
         g_unlink(partial);
         g_autofree char *detail = tail(stderr_buf, 400);
         g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_PREVIEW, "ffmpeg no pudo armar el clip (%s): %s", file_path,

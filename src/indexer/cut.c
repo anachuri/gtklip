@@ -5,12 +5,15 @@
 
 #include <glib/gstdio.h>
 
+#include <string.h>
+
+#ifndef G_OS_WIN32
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
-#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
 
 static char *tail(const char *text, gsize max_len) {
     if (text == NULL) {
@@ -23,6 +26,7 @@ static char *tail(const char *text, gsize max_len) {
     return g_strdup(text + (len - max_len));
 }
 
+#ifndef G_OS_WIN32
 static gboolean wait_child(GPid pid, int stderr_fd, GCancellable *cancel, int *exit_status, char **stderr_text,
                             GError **error) {
     GString *err = g_string_new(NULL);
@@ -60,6 +64,7 @@ static gboolean wait_child(GPid pid, int stderr_fd, GCancellable *cancel, int *e
         g_usleep(50 * 1000);
     }
 }
+#endif
 
 gboolean gtklip_cut_copy(const char *source, const char *dest, double start_seconds, double duration_seconds,
                          gboolean until_end, GCancellable *cancel, GError **error) {
@@ -127,6 +132,20 @@ gboolean gtklip_cut_copy(const char *source, const char *dest, double start_seco
     argv[n++] = partial;
     argv[n] = NULL;
 
+    int exit_status = 0;
+    g_autofree char *stderr_buf = NULL;
+#ifdef G_OS_WIN32
+    /* Windows has no waitpid. ffmpeg -c copy is fast, so a synchronous spawn is fine;
+     * a cancelled cut is discarded below instead of killing the process mid-run. */
+    GError *spawn_error = NULL;
+    gboolean spawned = g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH, NULL, NULL, NULL, &stderr_buf, &exit_status,
+                                    &spawn_error);
+    if (!spawned) {
+        g_unlink(partial);
+        g_propagate_error(error, spawn_error);
+        return FALSE;
+    }
+#else
     int stderr_fd = -1;
     GPid pid = 0;
     GError *spawn_error = NULL;
@@ -137,8 +156,6 @@ gboolean gtklip_cut_copy(const char *source, const char *dest, double start_seco
         g_propagate_error(error, spawn_error);
         return FALSE;
     }
-    int exit_status = 0;
-    g_autofree char *stderr_buf = NULL;
     if (!wait_child(pid, stderr_fd, cancel, &exit_status, &stderr_buf, error)) {
         if (stderr_fd >= 0) {
             close(stderr_fd);
@@ -149,12 +166,13 @@ gboolean gtklip_cut_copy(const char *source, const char *dest, double start_seco
     if (stderr_fd >= 0) {
         close(stderr_fd);
     }
+#endif
     if (cancel != NULL && g_cancellable_is_cancelled(cancel)) {
         g_unlink(partial);
         g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Corte cancelado");
         return FALSE;
     }
-    if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0) {
+    if (!g_spawn_check_wait_status(exit_status, NULL)) {
         g_unlink(partial);
         g_autofree char *detail = tail(stderr_buf, 400);
         g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CUT, "ffmpeg no pudo cortar %s: %s", source,
