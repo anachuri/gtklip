@@ -5,7 +5,6 @@
 #include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/wait.h>
 
 static int fail(const char *message) {
     fprintf(stderr, "FAIL %s\n", message);
@@ -18,7 +17,7 @@ static gboolean run_ok(char **argv) {
                       NULL, NULL, NULL, NULL, &exit_status, NULL)) {
         return FALSE;
     }
-    return WIFEXITED(exit_status) && WEXITSTATUS(exit_status) == 0;
+    return g_spawn_check_wait_status(exit_status, NULL);
 }
 
 static double probe_duration(const char *path) {
@@ -30,7 +29,7 @@ static double probe_duration(const char *path) {
                       &exit_status, NULL)) {
         return -1.0;
     }
-    if (!WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 0 || stdout_buf == NULL) {
+    if (!g_spawn_check_wait_status(exit_status, NULL) || stdout_buf == NULL) {
         g_free(stdout_buf);
         return -1.0;
     }
