@@ -48,8 +48,14 @@ fetch() {
     echo "Ya está $dest"
     return
   fi
+  if [ -f "$dest" ] && [ "$(wc -c < "$dest")" -gt "$bytes" ]; then
+    rm -f "$dest"
+  fi
   echo "Descargando $dest…"
-  curl -fL --retry 3 -C - -o "$dest" "$url"
+  curl -fL --retry 3 -C - -o "$dest" "$url" || {
+    rm -f "$dest"
+    curl -fL --retry 3 -o "$dest" "$url"
+  }
   got=$(wc -c < "$dest")
   if [ "$got" -ne "$bytes" ]; then
     echo "Tamaño inesperado de $dest: $got (se esperaban $bytes)" >&2
