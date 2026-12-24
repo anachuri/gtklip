@@ -6,6 +6,7 @@
 #include "paths.h"
 
 #include <glib/gstdio.h>
+#include <math.h>
 #include <string.h>
 
 static void report(TranscribeRequest *request, const char *status, double fraction) {
@@ -159,16 +160,143 @@ static gboolean transcribe_pcm_chunks(WhisperRt *model, TranscribeRequest *reque
     return TRUE;
 }
 
-static gboolean grab_thumb(const char *file_path, double seconds, const char *jpg_path) {
-    g_autofree char *ss = g_strdup_printf("%.3f", seconds);
-    char *argv[] = {"ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", ss, "-i",
-                    (char *)file_path, "-frames:v", "1", "-q:v", "3", (char *)jpg_path, NULL};
-    int status = 0;
-    if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL, NULL,
-                      &status, NULL)) {
-        return FALSE;
+typedef struct {
+    double timestamp;
+    char *path;
+} ThumbFrame;
+
+static void thumb_frame_free(gpointer data) {
+    ThumbFrame *thumb = data;
+    if (thumb == NULL) {
+        return;
     }
-    return g_spawn_check_wait_status(status, NULL) && g_file_test(jpg_path, G_FILE_TEST_IS_REGULAR);
+    g_free(thumb->path);
+    g_free(thumb);
+}
+
+static int cmp_str_ptr(gconstpointer a, gconstpointer b) {
+    const char *sa = *(const char *const *)a;
+    const char *sb = *(const char *const *)b;
+    return g_strcmp0(sa, sb);
+}
+
+static void clear_old_thumbs(const char *thumb_dir) {
+    GDir *dir = g_dir_open(thumb_dir, 0, NULL);
+    if (dir == NULL) {
+        return;
+    }
+    const char *name = NULL;
+    while ((name = g_dir_read_name(dir)) != NULL) {
+        if (g_str_has_suffix(name, ".jpg")) {
+            g_autofree char *full = g_build_filename(thumb_dir, name, NULL);
+            g_unlink(full);
+        }
+    }
+    g_dir_close(dir);
+}
+
+/* Extracts keyframe thumbnails in a single ffmpeg pass (at most one every 2 s) so long videos
+ * do not spawn one ffmpeg process per Whisper segment or hold the SQLite write lock. */
+static GPtrArray *extract_transcript_thumbs(const char *file_path, const char *thumb_dir) {
+    if (g_mkdir_with_parents(thumb_dir, 0700) != 0) {
+        g_warning("[transcribe] No se pudo crear %s para miniaturas", thumb_dir);
+        return NULL;
+    }
+    clear_old_thumbs(thumb_dir);
+
+    g_autofree char *pattern = g_build_filename(thumb_dir, "thumb_%06d.jpg", NULL);
+    char *argv[] = {"ffmpeg",   "-nostdin", "-hide_banner", "-loglevel", "info", "-y", "-an",
+                    "-skip_frame", "nokey", "-i", (char *)file_path, "-vf",
+                    "select='eq(n,0)+gte(t-prev_selected_t,2)',scale=320:-2,showinfo",
+                    "-vsync",   "vfr",      "-q:v", "4", pattern, NULL};
+    g_autofree char *stderr_buf = NULL;
+    int status = 0;
+    GError *spawn_err = NULL;
+    if (!g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL, NULL, NULL, NULL,
+                      &stderr_buf, &status, &spawn_err)) {
+        g_warning("[transcribe] No se pudo lanzar ffmpeg para miniaturas (%s): %s", file_path,
+                  spawn_err != NULL ? spawn_err->message : "sin detalle");
+        g_clear_error(&spawn_err);
+        return NULL;
+    }
+    if (!g_spawn_check_wait_status(status, NULL)) {
+        g_warning("[transcribe] ffmpeg no pudo generar miniaturas para %s", file_path);
+        return NULL;
+    }
+
+    GDir *dir = g_dir_open(thumb_dir, 0, NULL);
+    if (dir == NULL) {
+        return NULL;
+    }
+    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+    const char *name = NULL;
+    while ((name = g_dir_read_name(dir)) != NULL) {
+        if (g_str_has_prefix(name, "thumb_") && g_str_has_suffix(name, ".jpg")) {
+            g_ptr_array_add(names, g_strdup(name));
+        }
+    }
+    g_dir_close(dir);
+    if (names->len == 0) {
+        g_ptr_array_free(names, TRUE);
+        return NULL;
+    }
+    g_ptr_array_sort(names, cmp_str_ptr);
+
+    GArray *times = g_array_new(FALSE, FALSE, sizeof(double));
+    const char *cursor = stderr_buf;
+    while (cursor != NULL && (cursor = strstr(cursor, "pts_time:")) != NULL) {
+        cursor += strlen("pts_time:");
+        char *end = NULL;
+        double stamp = g_ascii_strtod(cursor, &end);
+        if (end == cursor) {
+            continue;
+        }
+        g_array_append_val(times, stamp);
+        cursor = end;
+    }
+    if (times->len != names->len) {
+        g_warning("[transcribe] Miniaturas desalineadas para %s (%u archivos, %u tiempos)", file_path, names->len,
+                  times->len);
+        g_array_free(times, TRUE);
+        g_ptr_array_free(names, TRUE);
+        return NULL;
+    }
+
+    GPtrArray *thumbs = g_ptr_array_new_with_free_func(thumb_frame_free);
+    for (guint i = 0; i < names->len; i++) {
+        ThumbFrame *thumb = g_new0(ThumbFrame, 1);
+        thumb->timestamp = g_array_index(times, double, i);
+        thumb->path = g_build_filename(thumb_dir, (char *)names->pdata[i], NULL);
+        g_ptr_array_add(thumbs, thumb);
+    }
+    g_array_free(times, TRUE);
+    g_ptr_array_free(names, TRUE);
+    return thumbs;
+}
+
+static const char *pick_nearest_thumb(const GPtrArray *thumbs, double seconds) {
+    if (thumbs == NULL || thumbs->len == 0) {
+        return NULL;
+    }
+    guint lo = 0;
+    guint hi = thumbs->len - 1;
+    while (lo < hi) {
+        guint mid = lo + (hi - lo) / 2;
+        ThumbFrame *t = thumbs->pdata[mid];
+        if (t->timestamp < seconds) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    const ThumbFrame *best = thumbs->pdata[lo];
+    if (lo > 0) {
+        const ThumbFrame *prev = thumbs->pdata[lo - 1];
+        if (fabs(prev->timestamp - seconds) <= fabs(best->timestamp - seconds)) {
+            best = prev;
+        }
+    }
+    return best->path;
 }
 
 static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, GError **error) {
@@ -291,11 +419,29 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
         }
         g_unlink(pcm_path);
 
-        g_autofree char *thumb_dir = thumb_dir_for(request->cache_dir, video);
-        g_mkdir_with_parents(thumb_dir, 0700);
+        GPtrArray *thumbs = NULL;
+        gboolean has_video = info.width > 0 && info.height > 0 && info.video_codec != NULL;
+        if (has_video && segments->len > 0) {
+            g_autofree char *thumb_dir = thumb_dir_for(request->cache_dir, video);
+            thumbs = extract_transcript_thumbs(video, thumb_dir);
+        }
+        if (cancelled(request)) {
+            if (thumbs != NULL) {
+                g_ptr_array_free(thumbs, TRUE);
+            }
+            gtklip_media_info_clear(&info);
+            g_ptr_array_free(segments, TRUE);
+            whisper_rt_close(model);
+            g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Transcripción cancelada");
+            return FALSE;
+        }
+
         if (!db_begin(request->db, &local) || !db_delete_file_transcript(request->db, video, &local) ||
             !db_file_remember(request->db, video, info.duration_seconds, info.width, info.height, info.video_codec,
                               info.creation_time, info.size_bytes, info.mtime_seconds, &local)) {
+            if (thumbs != NULL) {
+                g_ptr_array_free(thumbs, TRUE);
+            }
             gtklip_media_info_clear(&info);
             db_rollback(request->db, NULL);
             g_ptr_array_free(segments, TRUE);
@@ -306,17 +452,16 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
         gboolean stored_ok = TRUE;
         for (guint s = 0; s < segments->len; s++) {
             WhisperSegment *segment = segments->pdata[s];
-            g_autofree char *jpg = g_strdup_printf("%s/%06u.jpg", thumb_dir, s + 1);
-            const char *thumb = NULL;
-            if (grab_thumb(video, segment->t0_seconds, jpg)) {
-                thumb = jpg;
-            }
+            const char *thumb = pick_nearest_thumb(thumbs, segment->t0_seconds);
             if (!db_insert_transcript(request->db, video, segment->t0_seconds, segment->t1_seconds, segment->text,
                                       thumb, &local)) {
                 stored_ok = FALSE;
                 break;
             }
             request->segments++;
+        }
+        if (thumbs != NULL) {
+            g_ptr_array_free(thumbs, TRUE);
         }
         g_ptr_array_free(segments, TRUE);
         if (!stored_ok || !db_transcript_mark(request->db, video, "ok", &local) || !db_commit(request->db, &local)) {

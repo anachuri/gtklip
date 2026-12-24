@@ -7,6 +7,7 @@
 struct GtklipDb {
     sqlite3 *db;
     sqlite3_stmt *insert_stmt;
+    sqlite3_stmt *insert_transcript_stmt;
 };
 
 static gboolean db_fail(GtklipDb *db, int rc, GError **error) {
@@ -88,7 +89,9 @@ GtklipDb *db_init(const char *path, GError **error) {
         "END;"
         "CREATE TRIGGER IF NOT EXISTS transcript_ad AFTER DELETE ON transcript_segments BEGIN"
         "  INSERT INTO transcript_fts(transcript_fts, rowid, text) VALUES ('delete', old.id, old.text);"
-        "END;";
+        "END;"
+        "CREATE INDEX IF NOT EXISTS idx_frames_file_path ON frames(file_path);"
+        "CREATE INDEX IF NOT EXISTS idx_transcript_segments_file_path ON transcript_segments(file_path);";
     if (!db_exec(db, schema, error)) {
         db_close(db);
         return NULL;
@@ -103,6 +106,16 @@ GtklipDb *db_init(const char *path, GError **error) {
         db_close(db);
         return NULL;
     }
+
+    const char *insert_transcript_sql =
+        "INSERT INTO transcript_segments (file_path, t0_seconds, t1_seconds, text, thumbnail_path) "
+        "VALUES (?, ?, ?, ?, ?)";
+    rc = sqlite3_prepare_v2(db->db, insert_transcript_sql, -1, &db->insert_transcript_stmt, NULL);
+    if (rc != SQLITE_OK) {
+        db_fail(db, rc, error);
+        db_close(db);
+        return NULL;
+    }
     return db;
 }
 
@@ -112,6 +125,9 @@ void db_close(GtklipDb *db) {
     }
     if (db->insert_stmt != NULL) {
         sqlite3_finalize(db->insert_stmt);
+    }
+    if (db->insert_transcript_stmt != NULL) {
+        sqlite3_finalize(db->insert_transcript_stmt);
     }
     if (db->db != NULL) {
         sqlite3_close(db->db);
@@ -400,24 +416,30 @@ static char *fts_match_query(const char *query) {
 
 gboolean db_insert_transcript(GtklipDb *db, const char *file_path, double t0_seconds, double t1_seconds,
                               const char *text, const char *thumbnail_path, GError **error) {
-    sqlite3_stmt *stmt = NULL;
-    const char *sql = "INSERT INTO transcript_segments (file_path, t0_seconds, t1_seconds, text, thumbnail_path) "
-                      "VALUES (?, ?, ?, ?, ?)";
-    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    sqlite3_stmt *stmt = db->insert_transcript_stmt;
+    sqlite3_reset(stmt);
+    sqlite3_clear_bindings(stmt);
+    int rc = sqlite3_bind_text(stmt, 1, file_path, -1, SQLITE_TRANSIENT);
+    if (rc == SQLITE_OK) {
+        rc = sqlite3_bind_double(stmt, 2, t0_seconds);
+    }
+    if (rc == SQLITE_OK) {
+        rc = sqlite3_bind_double(stmt, 3, t1_seconds);
+    }
+    if (rc == SQLITE_OK) {
+        rc = sqlite3_bind_text(stmt, 4, text, -1, SQLITE_TRANSIENT);
+    }
+    if (rc == SQLITE_OK) {
+        if (thumbnail_path != NULL) {
+            rc = sqlite3_bind_text(stmt, 5, thumbnail_path, -1, SQLITE_TRANSIENT);
+        } else {
+            rc = sqlite3_bind_null(stmt, 5);
+        }
+    }
     if (rc != SQLITE_OK) {
         return db_fail(db, rc, error);
     }
-    sqlite3_bind_text(stmt, 1, file_path, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_double(stmt, 2, t0_seconds);
-    sqlite3_bind_double(stmt, 3, t1_seconds);
-    sqlite3_bind_text(stmt, 4, text, -1, SQLITE_TRANSIENT);
-    if (thumbnail_path != NULL) {
-        sqlite3_bind_text(stmt, 5, thumbnail_path, -1, SQLITE_TRANSIENT);
-    } else {
-        sqlite3_bind_null(stmt, 5);
-    }
     rc = sqlite3_step(stmt);
-    sqlite3_finalize(stmt);
     if (rc != SQLITE_DONE) {
         return db_fail(db, rc, error);
     }
