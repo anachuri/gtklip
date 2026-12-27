@@ -222,11 +222,40 @@ static void open_video(AppState *state, const SearchHit *hit) {
     }
     if (!opened) {
         g_clear_error(&error);
-        /* Portable across Linux (xdg) and Windows (shell association). */
+#ifdef G_OS_WIN32
+        /* shell association via the default GAppInfo handler */
         g_autofree char *uri = g_filename_to_uri(hit->file_path, NULL, NULL);
         if (uri != NULL) {
             opened = g_app_info_launch_default_for_uri(uri, NULL, &error);
         }
+#else
+        /* xdg-open is the desktop standard: with no default handler it shows
+           the "open with" dialog instead of failing silently (stale
+           mimeapps.list entries make GAppInfo launches return success while
+           nothing opens). Its exit status is real, unlike an async spawn. */
+        g_autofree char *uri = g_filename_to_uri(hit->file_path, NULL, NULL);
+        if (uri != NULL) {
+            g_autofree char *quoted = g_shell_quote(uri);
+            g_autofree char *cmd = g_strdup_printf("xdg-open %s", quoted);
+            gint exit_status = 0;
+            g_autofree char *out = NULL;
+            g_autofree char *err_out = NULL;
+            GError *spawn_error = NULL;
+            gboolean ran =
+                g_spawn_command_line_sync(cmd, &out, &err_out, &exit_status, &spawn_error);
+            if (!ran) {
+                g_propagate_error(&error, spawn_error);
+            } else if (exit_status != 0) {
+                g_autofree char *detail =
+                    err_out != NULL ? g_strndup(err_out, 300) : g_strdup("");
+                g_set_error(&error, GTKLIP_ERROR, GTKLIP_ERR_VIDEO_READ,
+                            "xdg-open no pudo abrir el archivo (%d): %s", exit_status,
+                            detail[0] != '\0' ? detail : "sin mensaje");
+            } else {
+                opened = TRUE;
+            }
+        }
+#endif
     }
 
     g_autofree char *ts = format_timestamp(hit->timestamp_seconds);
