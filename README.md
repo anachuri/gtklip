@@ -21,15 +21,26 @@ Mediciones sobre el Ryzen 5 5600G de desarrollo (6 núcleos, 12 hilos), con el h
 
 ### Indexado de frames
 
-Costo lineal por frame, ~0,024 s/frame con inferencia en lotes de 8 y extracción en paralelo:
+El indexado tiene dos fases solapadas (productor-consumidor): `ffmpeg` extrae los JPEG en un hilo mientras la inferencia CLIP + SQLite corre en el otro. El tiempo total es ~`max(extracción, inferencia)`, así que **el cuello de botella depende del video**:
 
-| Video | Frames indexados | Tiempo total |
+**Extracción** — decode completo del video + scene detection + JPEG 224×224:
+
+| Contenido | Duración | Frames | Extracción |
+| --- | --- | --- | --- |
+| `testsrc2` 320×240 sintético | 60 min | 1.800 | 1,7 s (~0,001 s/frame) |
+| WebM 1920×1080 **AV1** real | 2 h 31 min | 4.860 | **9 min 56 s (~0,12 s/frame)** |
+
+En el video real, decode puro (`ffmpeg -f null`) tarda 9 min 11 s: el costo es **decodificar el codec**, no el scene scoring ni escribir JPEG (~8% adicional). AV1 en software es el caso pesado; h264 1080p decodifica varias veces más rápido.
+
+**Inferencia + base de datos** — lineal por frame, ~0,024 s/frame con lotes de 8:
+
+| Video | Frames | Pipeline total |
 | --- | --- | --- |
 | 5 min | 150 | 4,0 s |
 | 30 min | 900 | 21,7 s |
 | 60 min | 1.800 | 42,4 s |
 
-Extrapolación: una película de 2 h (~3.600 frames) tarda ~85 s. Storage: ~4,2 KB por frame en SQLite y ~12 KB de JPEG en caché (~15 MB de base + ~43 MB de caché por película larga).
+Para el webm de 2 h 31 min: extracción ~10 min vs inferencia ~1,8 min → el indexado queda dominado por la extracción y tarda ~10 min (≈15× más lento que reproducir el video). Storage: ~4,2 KB por frame en SQLite y ~12 KB de JPEG en caché.
 
 ### Búsqueda
 
@@ -57,7 +68,7 @@ FTS5 no es cuello de botella a escalas de biblioteca personal (~2.000-3.000 segm
 
 ### Notas de medición
 
-- Los videos del escalado son `testsrc2` 320×240 sintéticos: el decode es trivial y la inferencia es independiente de la resolución, así que una película 1080p real decodifica más pesado pero embebe al mismo ritmo.
+- Los videos sintéticos del escalado de inferencia son `testsrc2` 320×240: su decode es trivial, por eso la tabla de pipeline mide casi solo inferencia + SQLite. El video real de 2 h 31 min es 1080p AV1 y muestra el caso dominado por extracción. Una película h264 1080p caería entre ambos extremos.
 - La transcripción Whisper no está medida a escala: el modelo `base` en CPU corre aproximadamente a tiempo real o más lento, por lo que una película puede tardar 1-2 h la primera vez (chunked de a 10 minutos).
 - La memoria residente durante inferencia es ~370 MB de sesión ONNX Runtime, plana respecto de la cantidad de frames.
 

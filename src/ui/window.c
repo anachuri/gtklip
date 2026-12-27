@@ -2112,13 +2112,11 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     state->progress = gtk_progress_bar_new();
     gtk_progress_bar_set_pulse_step(GTK_PROGRESS_BAR(state->progress), 0.08);
     gtk_widget_set_visible(state->progress, FALSE);
-    gtk_box_append(GTK_BOX(search_page), state->progress);
 
     state->status = gtk_label_new(NULL);
     gtk_label_set_xalign(GTK_LABEL(state->status), 0);
     gtk_label_set_wrap(GTK_LABEL(state->status), TRUE);
     gtk_label_set_selectable(GTK_LABEL(state->status), TRUE);
-    gtk_box_append(GTK_BOX(search_page), state->status);
 
     state->flow = gtk_flow_box_new();
     gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(state->flow), GTK_SELECTION_NONE);
@@ -2196,6 +2194,11 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_notebook_append_page(GTK_NOTEBOOK(state->notebook), index_page, gtk_label_new("Indexado"));
     gtk_widget_set_vexpand(state->notebook, TRUE);
     gtk_box_append(GTK_BOX(root), state->notebook);
+
+    /* Shared status bar: indexing and searching both report here, whichever
+       notebook page is visible. */
+    gtk_box_append(GTK_BOX(root), state->progress);
+    gtk_box_append(GTK_BOX(root), state->status);
 
     GtkWidget *overlay = gtk_overlay_new();
     gtk_overlay_set_child(GTK_OVERLAY(overlay), root);
