@@ -25,7 +25,7 @@ La búsqueda por frames ya no recorre siempre toda la tabla. Cuando `frames` sup
 - `ivf_cells` guarda la celda de cada frame.
 - La consulta ordena los centroides por coseno, toma las `ivf_nprobe` celdas más cercanas (⅛ de los centroides, entre 4 y 32; ajustable con `ivf_nprobe`) y compara solo contra los frames de esas celdas. El orden final sigue siendo coseno exacto.
 
-Cada INSERT o DELETE de `frames` marca `ivf_state='dirty'` y la próxima búsqueda reconstruye el índice en una transacción. Si el índice no aplica o falla, la búsqueda cae al scan exacto anterior. Por debajo del umbral el comportamiento no cambia.
+Cada INSERT o DELETE de `frames` marca `ivf_state='dirty'`. La reconstrucción ya no ocurre perezosamente dentro de la búsqueda (lo que hacía esperar ~4 s en la primera consulta tras indexar): ahora corre al terminar el indexado, en el hilo del worker con aviso de progreso, y en un hilo aparte tras "Quitar del índice". La búsqueda conserva el rebuild perezoso como respaldo si el índice quedó viejo por otra vía; si falla, cae al scan exacto anterior. Por debajo del umbral el comportamiento no cambia.
 
 El test `ivf` (`meson test -C build --suite fast`) inserta 610 embeddings en 6 clusters, reconstruye el índice y comprueba que el top-10 ANN queda en el cluster de la consulta.
 

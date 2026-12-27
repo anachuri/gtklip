@@ -12,6 +12,7 @@
 #include "inference/clip_vision.h"
 #include "model_download.h"
 #include "paths.h"
+#include "search/ivf.h"
 #include "search/search.h"
 #include "ui/search_bar.h"
 
@@ -921,6 +922,7 @@ static gpointer process_selected_thread(gpointer data) {
     GError *error = NULL;
     gboolean ok = TRUE;
     gboolean indexed = FALSE;
+    int frames_written = 0;
 
     if (job == JOB_FRAMES || job == JOB_BOTH) {
         if (videos->len == 0) {
@@ -940,6 +942,7 @@ static gpointer process_selected_thread(gpointer data) {
                 .progress_data = state,
             };
             indexed = index_videos(&request, videos, &error);
+            frames_written = request.frames_indexed;
             g_mutex_lock(&state->mu);
             state->videos_ok = request.videos_ok;
             state->videos_failed = request.videos_failed;
@@ -949,6 +952,17 @@ static gpointer process_selected_thread(gpointer data) {
                 ok = FALSE;
             } else if (!indexed) {
                 g_clear_error(&error);
+            }
+            /* New frames leave the IVF index dirty; rebuild it here so the next
+               visual search does not pay the k-means cost inside the query. */
+            if (frames_written > 0) {
+                progress_from_worker("Actualizando índice de búsqueda…", 0.98, state);
+                GError *ivf_error = NULL;
+                if (!ivf_rebuild(state->db, &ivf_error)) {
+                    g_warning("[ivf] no se pudo reconstruir tras indexar: %s",
+                              ivf_error != NULL ? ivf_error->message : "error desconocido");
+                    g_clear_error(&ivf_error);
+                }
             }
         }
     }
@@ -1036,7 +1050,6 @@ static gpointer search_thread(gpointer data) {
         hits = search_query(state->text, state->db, state->query, 48, &error);
         ok = hits != NULL;
     }
-
     g_mutex_lock(&state->mu);
     state->worker_ok = ok;
     state->hits = hits;
@@ -1415,6 +1428,26 @@ static void reveal_in_files(const char *path) {
 #endif
 }
 
+static gpointer ivf_rebuild_worker(gpointer data) {
+    AppState *state = data;
+    progress_from_worker("Actualizando índice de búsqueda…", -1.0, state);
+    GError *ivf_error = NULL;
+    gboolean ok = ivf_rebuild(state->db, &ivf_error);
+    if (!ok) {
+        g_warning("[ivf] no se pudo reconstruir tras quitar del índice: %s",
+                  ivf_error != NULL ? ivf_error->message : "error desconocido");
+    }
+    g_mutex_lock(&state->mu);
+    state->worker_ok = ok;
+    g_free(state->worker_error);
+    state->worker_error =
+        ok ? NULL : g_strdup("No se pudo actualizar el índice de búsqueda; la próxima búsqueda lo reintenta.");
+    state->worker_done = TRUE;
+    g_mutex_unlock(&state->mu);
+    g_clear_error(&ivf_error);
+    return NULL;
+}
+
 static void index_remove_file(AppState *state, const char *path) {
     if (state->db == NULL) {
         return;
@@ -1431,7 +1464,13 @@ static void index_remove_file(AppState *state, const char *path) {
     }
     gtklip_cache_forget_file(state->cache_dir, path);
     clear_results(state);
-    refresh_idle_status(state);
+    /* Deleting frames dirties the IVF index; rebuild in the worker thread so
+       the next visual search stays fast and shutdown can join it safely. */
+    if (state->thread == NULL) {
+        start_worker(state, WORK_INDEX, ivf_rebuild_worker);
+    } else {
+        refresh_idle_status(state);
+    }
 }
 
 static void on_index_menu_clicked(GtkButton *button, gpointer popover_widget) {
