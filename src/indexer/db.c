@@ -291,6 +291,52 @@ GPtrArray *db_indexed_paths(GtklipDb *db, GError **error) {
     return paths;
 }
 
+void gtklip_index_row_free(GtklipIndexRow *row) {
+    if (row == NULL) {
+        return;
+    }
+    g_free(row->file_path);
+    g_free(row->transcript_status);
+    g_free(row);
+}
+
+GPtrArray *db_index_report(GtklipDb *db, GError **error) {
+    sqlite3_stmt *stmt = NULL;
+    const char *sql =
+        "SELECT f.file_path, COALESCE(f.duration_seconds, 0), COALESCE(f.width, 0), COALESCE(f.height, 0),"
+        " (SELECT COUNT(*) FROM frames fr WHERE fr.file_path = f.file_path),"
+        " ts.status,"
+        " (SELECT COUNT(*) FROM transcript_segments s WHERE s.file_path = f.file_path)"
+        " FROM files f LEFT JOIN transcript_state ts ON ts.file_path = f.file_path"
+        " ORDER BY f.file_path";
+    int rc = sqlite3_prepare_v2(db->db, sql, -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        db_fail(db, rc, error);
+        return NULL;
+    }
+    GPtrArray *rows = g_ptr_array_new_with_free_func(gtklip_index_row_free);
+    while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        GtklipIndexRow *row = g_new0(GtklipIndexRow, 1);
+        const char *path = (const char *)sqlite3_column_text(stmt, 0);
+        row->file_path = g_strdup(path != NULL ? path : "");
+        row->duration_seconds = sqlite3_column_double(stmt, 1);
+        row->width = sqlite3_column_int(stmt, 2);
+        row->height = sqlite3_column_int(stmt, 3);
+        row->frame_count = sqlite3_column_int(stmt, 4);
+        const char *status = (const char *)sqlite3_column_text(stmt, 5);
+        row->transcript_status = status != NULL ? g_strdup(status) : NULL;
+        row->segment_count = sqlite3_column_int(stmt, 6);
+        g_ptr_array_add(rows, row);
+    }
+    sqlite3_finalize(stmt);
+    if (rc != SQLITE_DONE) {
+        db_fail(db, rc, error);
+        g_ptr_array_free(rows, TRUE);
+        return NULL;
+    }
+    return rows;
+}
+
 void gtklip_embedding_free(GtklipEmbedding *row) {
     if (row == NULL) {
         return;

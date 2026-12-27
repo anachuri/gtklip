@@ -30,6 +30,9 @@ typedef struct {
     GtkWidget *progress;
     GtkWidget *flow;
     GtkWidget *results_scroll;
+    GtkWidget *notebook;
+    GtkWidget *index_list;
+    GtkWidget *index_summary;
     int results_width;
     guint results_tick;
 
@@ -82,7 +85,7 @@ typedef struct {
     gboolean dl_active;
 } AppState;
 
-enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3 };
+enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3, JOB_REMOVE = 4, JOB_REVEAL = 5 };
 enum { SEARCH_FRAMES = 0, SEARCH_TEXT = 1, SEARCH_IMAGE = 2 };
 
 static const char *search_kind_label(int mode) {
@@ -826,7 +829,10 @@ static void show_hits(AppState *state, GPtrArray *hits) {
     state->results_width = 0;
 }
 
+static void refresh_index_list(AppState *state);
+
 static void refresh_idle_status(AppState *state) {
+    refresh_index_list(state);
     int count = state->db != NULL ? db_frame_count(state->db) : 0;
     int said = state->db != NULL ? db_transcript_count(state->db) : 0;
     gboolean ready = count > 0 || said > 0;
@@ -843,7 +849,7 @@ static void refresh_idle_status(AppState *state) {
             set_status(state,
                        "Faltan los archivos necesarios para analizar imágenes y texto. Reinstalá la aplicación o verificá la instalación.");
         } else {
-            set_status(state, "Seleccioná videos o audios. Después elegí frames, texto o ambos.");
+            set_status(state, "Seleccioná videos o audios en la pestaña Indexado. Después elegí frames, texto o ambos.");
         }
         return;
     }
@@ -851,8 +857,8 @@ static void refresh_idle_status(AppState *state) {
     int pending = db_transcript_pending_count(state->db);
     g_autofree char *message = NULL;
     if (pending > 0) {
-        message = g_strdup_printf("Hay %d escena%s. Falta el texto de %d video%s.", count, count == 1 ? "" : "s",
-                                  pending, pending == 1 ? "" : "s");
+        message = g_strdup_printf("Hay %d escena%s. Falta el texto de %d video%s. Revisá la pestaña Indexado.",
+                                  count, count == 1 ? "" : "s", pending, pending == 1 ? "" : "s");
     } else if (count > 0 && said > 0) {
         message = g_strdup_printf("Hay %d escena%s y %d frase%s.", count, count == 1 ? "" : "s", said,
                                   said == 1 ? "" : "s");
@@ -1212,6 +1218,295 @@ static gboolean poll_worker(gpointer data) {
     state->poll_id = 0;
     finish_worker(state);
     return G_SOURCE_REMOVE;
+}
+
+/* ---------- index browser ---------- */
+
+static void on_index_row_menu(GtkGestureClick *gesture, gint n_press, gdouble x, gdouble y,
+                              gpointer user_data);
+
+static GtkWidget *make_index_row(AppState *state, const GtklipIndexRow *row) {
+    /* Audio files can carry dimensions/codec from cover art, so "is video" is
+     * decided by extension like the rest of the app does. */
+    gboolean is_video = is_video_path(row->file_path);
+    GtkWidget *list_row = gtk_list_box_row_new();
+    g_object_set_data_full(G_OBJECT(list_row), "file-path", g_strdup(row->file_path), g_free);
+
+    GtkWidget *grid = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
+    gtk_widget_set_margin_top(grid, 6);
+    gtk_widget_set_margin_bottom(grid, 6);
+    gtk_widget_set_margin_start(grid, 10);
+    gtk_widget_set_margin_end(grid, 10);
+    gtk_widget_set_hexpand(grid, TRUE);
+
+    g_autofree char *base = g_path_get_basename(row->file_path);
+    GtkWidget *name = gtk_label_new(base);
+    gtk_label_set_xalign(GTK_LABEL(name), 0);
+    gtk_label_set_ellipsize(GTK_LABEL(name), PANGO_ELLIPSIZE_MIDDLE);
+    gtk_widget_set_hexpand(name, TRUE);
+    gtk_widget_set_tooltip_text(name, row->file_path);
+    gtk_grid_attach(GTK_GRID(grid), name, 0, 0, 1, 1);
+
+    g_autofree char *scenes_text =
+        is_video ? g_strdup_printf("%d", row->frame_count) : g_strdup("—");
+    GtkWidget *scenes = gtk_label_new(scenes_text);
+    gtk_label_set_xalign(GTK_LABEL(scenes), 1);
+    gtk_widget_set_halign(scenes, GTK_ALIGN_END);
+    gtk_widget_set_size_request(scenes, 56, -1);
+    gtk_widget_add_css_class(scenes, "dim-label");
+    g_autofree char *scenes_tip = is_video
+                                     ? g_strdup_printf("%d escenas indexadas", row->frame_count)
+                                     : g_strdup("Archivo de audio: no tiene frames");
+    gtk_widget_set_tooltip_text(scenes, scenes_tip);
+    gtk_grid_attach(GTK_GRID(grid), scenes, 1, 0, 1, 1);
+
+    g_autofree char *text_buf = NULL;
+    const char *text_status;
+    g_autofree char *text_tip = NULL;
+    if (row->transcript_status == NULL) {
+        text_status = "pendiente";
+        text_tip = g_strdup("Todavía no se transcribió el audio");
+    } else if (g_strcmp0(row->transcript_status, "no-audio") == 0) {
+        text_status = "sin audio";
+        text_tip = g_strdup("El archivo no tiene pista de audio");
+    } else {
+        text_buf = g_strdup_printf("%d frases", row->segment_count);
+        text_status = text_buf;
+        text_tip = g_strdup("Audio transcripto y buscable por texto");
+    }
+    GtkWidget *text = gtk_label_new(text_status);
+    gtk_label_set_xalign(GTK_LABEL(text), 1);
+    gtk_widget_set_halign(text, GTK_ALIGN_END);
+    gtk_widget_set_size_request(text, 110, -1);
+    gtk_widget_set_tooltip_text(text, text_tip);
+    gtk_grid_attach(GTK_GRID(grid), text, 2, 0, 1, 1);
+
+    g_autofree char *dur = format_timestamp(row->duration_seconds);
+    GtkWidget *duration = gtk_label_new(dur);
+    gtk_label_set_xalign(GTK_LABEL(duration), 1);
+    gtk_widget_set_halign(duration, GTK_ALIGN_END);
+    gtk_widget_set_size_request(duration, 64, -1);
+    gtk_widget_add_css_class(duration, "dim-label");
+    gtk_grid_attach(GTK_GRID(grid), duration, 3, 0, 1, 1);
+
+    gtk_list_box_row_set_child(GTK_LIST_BOX_ROW(list_row), grid);
+
+    GtkGesture *gesture = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_SECONDARY);
+    g_signal_connect(gesture, "pressed", G_CALLBACK(on_index_row_menu), state);
+    gtk_widget_add_controller(list_row, GTK_EVENT_CONTROLLER(gesture));
+    return list_row;
+}
+
+static void refresh_index_list(AppState *state) {
+    if (state->index_list == NULL) {
+        return;
+    }
+    GtkWidget *child;
+    while ((child = gtk_widget_get_first_child(state->index_list)) != NULL) {
+        gtk_list_box_remove(GTK_LIST_BOX(state->index_list), child);
+    }
+    if (state->db == NULL) {
+        if (state->index_summary != NULL) {
+            gtk_label_set_text(GTK_LABEL(state->index_summary), "");
+        }
+        return;
+    }
+    GError *error = NULL;
+    GPtrArray *rows = db_index_report(state->db, &error);
+    if (rows == NULL) {
+        g_clear_error(&error);
+        return;
+    }
+    int total_frames = 0;
+    int total_segments = 0;
+    int pending_text = 0;
+    int pending_frames = 0;
+    guint file_count = rows->len;
+    for (guint i = 0; i < rows->len; i++) {
+        GtklipIndexRow *row = rows->pdata[i];
+        total_frames += row->frame_count;
+        total_segments += row->segment_count;
+        if (row->transcript_status == NULL) {
+            pending_text++;
+        }
+        if (is_video_path(row->file_path) && row->frame_count == 0) {
+            pending_frames++;
+        }
+        gtk_list_box_append(GTK_LIST_BOX(state->index_list), make_index_row(state, row));
+    }
+    g_ptr_array_free(rows, TRUE);
+
+    if (state->index_summary != NULL) {
+        GString *pending = g_string_new("");
+        if (pending_text > 0) {
+            g_string_append_printf(pending, " · %d sin texto", pending_text);
+        }
+        if (pending_frames > 0) {
+            g_string_append_printf(pending, " · %d sin escenas", pending_frames);
+        }
+        g_autofree char *summary = g_strdup_printf("%u archivo%s · %d escena%s · %d frase%s%s",
+                                                   file_count, file_count == 1 ? "" : "s",
+                                                   total_frames, total_frames == 1 ? "" : "s",
+                                                   total_segments, total_segments == 1 ? "" : "s",
+                                                   pending->str);
+        g_string_free(pending, TRUE);
+        gtk_label_set_text(GTK_LABEL(state->index_summary), summary);
+    }
+}
+
+static void reindex_file(AppState *state, const char *path, int job) {
+    if (state->db == NULL || state->thread != NULL) {
+        set_status(state, "Esperá a que termine el trabajo en curso.");
+        return;
+    }
+    GError *error = NULL;
+    gboolean ok = job == JOB_BOTH   ? db_delete_file(state->db, path, &error)
+                  : job == JOB_FRAMES ? db_delete_file_frames(state->db, path, &error)
+                                      : db_delete_file_transcript(state->db, path, &error);
+    if (!ok) {
+        set_status(state, gtklip_ui_error("index", error, "No se pudo preparar la reindexación."));
+        g_clear_error(&error);
+        return;
+    }
+    state->picked = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(state->picked, g_strdup(path));
+    state->job = job;
+    clear_results(state);
+    start_worker(state, job == JOB_TEXT ? WORK_TRANSCRIBE : WORK_INDEX, process_selected_thread);
+}
+
+static void reveal_in_files(const char *path) {
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+#ifdef G_OS_WIN32
+    g_autofree char *cmd = g_strdup_printf("explorer /select,\"%s\"", path);
+    g_spawn_command_line_async(cmd, NULL);
+#else
+    gboolean shown = FALSE;
+    GError *error = NULL;
+    g_autofree char *uri = g_filename_to_uri(path, NULL, &error);
+    if (uri != NULL) {
+        g_autoptr(GDBusConnection) bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error);
+        if (bus != NULL) {
+            const char *strv[] = {uri, NULL};
+            g_autoptr(GVariant) uris = g_variant_new_strv((const char * const *)strv, 1);
+            g_autoptr(GVariant) startup = g_variant_new_string("");
+            GVariant *children[] = {uris, startup};
+            g_autoptr(GVariant) params = g_variant_new_tuple(children, 2);
+            g_autoptr(GVariant) reply =
+                g_dbus_connection_call_sync(bus, "org.freedesktop.FileManager1", "/org/freedesktop/FileManager1",
+                                            "org.freedesktop.FileManager1", "ShowItems", params, NULL,
+                                            G_DBUS_CALL_FLAGS_NONE, 3000, NULL, &error);
+            shown = reply != NULL;
+        }
+        g_clear_error(&error);
+    }
+    if (!shown) {
+        /* Fallback: open the containing folder in the default file manager. */
+        g_autofree char *dir = g_path_get_dirname(path);
+        g_autofree char *dir_uri = g_filename_to_uri(dir, NULL, NULL);
+        if (dir_uri != NULL) {
+            g_app_info_launch_default_for_uri(dir_uri, NULL, NULL);
+        }
+    }
+#endif
+}
+
+static void index_remove_file(AppState *state, const char *path) {
+    if (state->db == NULL) {
+        return;
+    }
+    if (state->thread != NULL) {
+        set_status(state, "Esperá a que termine el trabajo en curso.");
+        return;
+    }
+    GError *error = NULL;
+    if (!db_delete_file(state->db, path, &error)) {
+        set_status(state, gtklip_ui_error("index", error, "No se pudo quitar el archivo del índice."));
+        g_clear_error(&error);
+        return;
+    }
+    gtklip_cache_forget_file(state->cache_dir, path);
+    clear_results(state);
+    refresh_idle_status(state);
+}
+
+static void on_index_menu_clicked(GtkButton *button, gpointer popover_widget) {
+    GtkWidget *popover = popover_widget;
+    AppState *state = g_object_get_data(G_OBJECT(popover), "state");
+    const char *path = g_object_get_data(G_OBJECT(popover), "file-path");
+    int job = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "job"));
+    /* popdown() can destroy the popover (and its file-path data) before the
+     * action runs, so the path must be copied first. */
+    g_autofree char *owned_path = path != NULL ? g_strdup(path) : NULL;
+    gtk_popover_popdown(GTK_POPOVER(popover));
+    if (state == NULL || owned_path == NULL) {
+        return;
+    }
+    if (job == JOB_REMOVE) {
+        index_remove_file(state, owned_path);
+    } else if (job == JOB_REVEAL) {
+        reveal_in_files(owned_path);
+    } else {
+        reindex_file(state, owned_path, job);
+    }
+}
+
+static void on_index_popover_closed(GtkPopover *popover, gpointer user_data) {
+    (void)user_data;
+    gtk_widget_unparent(GTK_WIDGET(popover));
+}
+
+static void index_menu_item(GtkWidget *box, const char *label, int job, GtkWidget *popover) {
+    GtkWidget *button = gtk_button_new_with_label(label);
+    gtk_button_set_has_frame(GTK_BUTTON(button), FALSE);
+    gtk_widget_set_halign(button, GTK_ALIGN_FILL);
+    if (job == JOB_REMOVE) {
+        gtk_widget_add_css_class(button, "destructive-action");
+    }
+    g_object_set_data(G_OBJECT(button), "job", GINT_TO_POINTER(job));
+    g_signal_connect(button, "clicked", G_CALLBACK(on_index_menu_clicked), popover);
+    gtk_box_append(GTK_BOX(box), button);
+}
+
+static void on_index_row_menu(GtkGestureClick *gesture, gint n_press, gdouble x, gdouble y,
+                              gpointer user_data) {
+    (void)n_press;
+    (void)x;
+    (void)y;
+    AppState *state = user_data;
+    GtkWidget *row = gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(gesture));
+    const char *path = g_object_get_data(G_OBJECT(row), "file-path");
+    if (path == NULL) {
+        return;
+    }
+    if (state->thread != NULL) {
+        set_status(state, "Esperá a que termine el trabajo en curso.");
+        return;
+    }
+
+    GtkWidget *popover = gtk_popover_new();
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_widget_set_margin_top(box, 4);
+    gtk_widget_set_margin_bottom(box, 4);
+    gtk_popover_set_child(GTK_POPOVER(popover), box);
+    g_object_set_data(G_OBJECT(popover), "state", state);
+    g_object_set_data_full(G_OBJECT(popover), "file-path", g_strdup(path), g_free);
+    g_signal_connect(popover, "closed", G_CALLBACK(on_index_popover_closed), NULL);
+
+    index_menu_item(box, "Reindexar frames", JOB_FRAMES, popover);
+    index_menu_item(box, "Reindexar texto", JOB_TEXT, popover);
+    index_menu_item(box, "Reindexar todo", JOB_BOTH, popover);
+    GtkWidget *separator = gtk_separator_new(GTK_ORIENTATION_HORIZONTAL);
+    gtk_box_append(GTK_BOX(box), separator);
+    index_menu_item(box, "Revelar en archivos", JOB_REVEAL, popover);
+    index_menu_item(box, "Quitar del índice", JOB_REMOVE, popover);
+
+    gtk_widget_set_parent(popover, row);
+    gtk_popover_popup(GTK_POPOVER(popover));
 }
 
 static void on_search_full(const char *query, AppState *state, gboolean force) {
@@ -1750,12 +2045,8 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_widget_set_margin_start(root, 12);
     gtk_widget_set_margin_end(root, 12);
 
-    state->select = gtk_button_new_with_label("Seleccionar archivos");
-    gtk_widget_set_halign(state->select, GTK_ALIGN_START);
-    gtk_widget_set_tooltip_text(state->select,
-                                "Elegí videos o audios. Después decidís si generar frames, texto o ambos");
-    g_signal_connect(state->select, "clicked", G_CALLBACK(on_select_clicked), state);
-    gtk_box_append(GTK_BOX(root), state->select);
+    GtkWidget *search_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    gtk_widget_set_vexpand(search_page, TRUE);
 
     state->search = gtklip_search_bar_new(on_search, state);
     state->mode_frames = gtk_toggle_button_new_with_label("Frames");
@@ -1777,18 +2068,18 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_widget_set_hexpand(state->search, TRUE);
     gtk_box_append(GTK_BOX(search_row), state->search);
     gtk_box_append(GTK_BOX(search_row), modes);
-    gtk_box_append(GTK_BOX(root), search_row);
+    gtk_box_append(GTK_BOX(search_page), search_row);
 
     state->progress = gtk_progress_bar_new();
     gtk_progress_bar_set_pulse_step(GTK_PROGRESS_BAR(state->progress), 0.08);
     gtk_widget_set_visible(state->progress, FALSE);
-    gtk_box_append(GTK_BOX(root), state->progress);
+    gtk_box_append(GTK_BOX(search_page), state->progress);
 
     state->status = gtk_label_new(NULL);
     gtk_label_set_xalign(GTK_LABEL(state->status), 0);
     gtk_label_set_wrap(GTK_LABEL(state->status), TRUE);
     gtk_label_set_selectable(GTK_LABEL(state->status), TRUE);
-    gtk_box_append(GTK_BOX(root), state->status);
+    gtk_box_append(GTK_BOX(search_page), state->status);
 
     state->flow = gtk_flow_box_new();
     gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(state->flow), GTK_SELECTION_NONE);
@@ -1805,8 +2096,67 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(state->results_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(state->results_scroll), state->flow);
     gtk_widget_set_vexpand(state->results_scroll, TRUE);
-    gtk_box_append(GTK_BOX(root), state->results_scroll);
+    gtk_box_append(GTK_BOX(search_page), state->results_scroll);
     state->results_tick = gtk_widget_add_tick_callback(state->results_scroll, results_tick, state, NULL);
+
+    /* Index browser: one row per indexed file with its frame and transcript state. */
+    GtkWidget *index_page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    gtk_widget_set_vexpand(index_page, TRUE);
+
+    state->select = gtk_button_new_with_label("Seleccionar archivos");
+    gtk_widget_set_halign(state->select, GTK_ALIGN_START);
+    gtk_widget_set_margin_start(state->select, 10);
+    gtk_widget_set_margin_end(state->select, 10);
+    gtk_widget_set_margin_top(state->select, 8);
+    gtk_widget_set_tooltip_text(state->select,
+                                "Elegí videos o audios. Después decidís si generar frames, texto o ambos");
+    g_signal_connect(state->select, "clicked", G_CALLBACK(on_select_clicked), state);
+    gtk_box_append(GTK_BOX(index_page), state->select);
+
+    state->index_summary = gtk_label_new(NULL);
+    gtk_label_set_xalign(GTK_LABEL(state->index_summary), 0);
+    gtk_label_set_wrap(GTK_LABEL(state->index_summary), TRUE);
+    gtk_widget_add_css_class(state->index_summary, "dim-label");
+    gtk_widget_set_margin_start(state->index_summary, 10);
+    gtk_widget_set_margin_end(state->index_summary, 10);
+    gtk_widget_set_margin_top(state->index_summary, 8);
+    gtk_box_append(GTK_BOX(index_page), state->index_summary);
+
+    GtkWidget *index_cols = gtk_grid_new();
+    gtk_grid_set_column_spacing(GTK_GRID(index_cols), 12);
+    gtk_widget_set_margin_start(index_cols, 10);
+    gtk_widget_set_margin_end(index_cols, 10);
+    gtk_widget_set_margin_bottom(index_cols, 2);
+    const char *col_names[] = {"Archivo", "Escenas", "Texto", "Duración"};
+    const int col_widths[] = {0, 56, 110, 64};
+    for (int c = 0; c < 4; c++) {
+        GtkWidget *col = gtk_label_new(col_names[c]);
+        gtk_widget_add_css_class(col, "dim-label");
+        gtk_label_set_xalign(GTK_LABEL(col), c == 0 ? 0 : 1);
+        gtk_widget_set_halign(col, c == 0 ? GTK_ALIGN_FILL : GTK_ALIGN_END);
+        gtk_widget_set_hexpand(col, c == 0);
+        if (col_widths[c] > 0) {
+            gtk_widget_set_size_request(col, col_widths[c], -1);
+        }
+        gtk_grid_attach(GTK_GRID(index_cols), col, c, 0, 1, 1);
+    }
+    gtk_box_append(GTK_BOX(index_page), index_cols);
+
+    GtkWidget *index_scroll = gtk_scrolled_window_new();
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(index_scroll), GTK_POLICY_NEVER,
+                                   GTK_POLICY_AUTOMATIC);
+    state->index_list = gtk_list_box_new();
+    gtk_list_box_set_selection_mode(GTK_LIST_BOX(state->index_list), GTK_SELECTION_NONE);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(index_scroll), state->index_list);
+    gtk_widget_set_vexpand(index_scroll, TRUE);
+    gtk_box_append(GTK_BOX(index_page), index_scroll);
+
+    state->notebook = gtk_notebook_new();
+    gtk_notebook_set_scrollable(GTK_NOTEBOOK(state->notebook), TRUE);
+    gtk_notebook_append_page(GTK_NOTEBOOK(state->notebook), search_page, gtk_label_new("Búsqueda"));
+    gtk_notebook_append_page(GTK_NOTEBOOK(state->notebook), index_page, gtk_label_new("Indexado"));
+    gtk_widget_set_vexpand(state->notebook, TRUE);
+    gtk_box_append(GTK_BOX(root), state->notebook);
 
     GtkWidget *overlay = gtk_overlay_new();
     gtk_overlay_set_child(GTK_OVERLAY(overlay), root);

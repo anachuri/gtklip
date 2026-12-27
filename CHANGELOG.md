@@ -1,5 +1,11 @@
 # Cambios
 
+## Pestaña Indexado
+
+La ventana ahora tiene dos pestañas: **Búsqueda** (la interfaz de siempre) e **Indexado**, que lista cada archivo con su cantidad de escenas, el estado del texto (frases transcriptas, sin audio o pendiente) y la duración. El botón "Seleccionar archivos" vive en la pestaña Indexado, que es donde se alimenta el índice. El mensaje de estado ya no solo cuenta pendientes: avisa que hay que revisar la pestaña Indexado.
+
+Cada fila abre un menú con clic derecho: reindexar solo frames, solo texto o todo (borra las filas de esa modalidad en la base y vuelve a correr el pipeline sobre ese archivo), revelar en el explorador de archivos (vía `org.freedesktop.FileManager1.ShowItems`, con `explorer /select` en Windows y fallback a abrir la carpeta) y quitar del índice (borra sus datos y su caché, igual que la poda de archivos faltantes).
+
 ## Rendimiento del indexado
 
 Mediciones y cambios en `OPTIMIZACION-rendimiento.md`. En el corpus de 6 videos de 60 s (180 frames), el indexado pasó de 11,5 s a 7,9 s (−32%) y el user time de 100 s a 50 s:

@@ -35,6 +35,21 @@ gboolean db_delete_file(GtklipDb *db, const char *file_path, GError **error);
 /* Paths in files. One row per indexed video or audio. Caller frees the strings and the array. */
 GPtrArray *db_indexed_paths(GtklipDb *db, GError **error);
 
+typedef struct {
+    char *file_path;
+    double duration_seconds;
+    int width;
+    int height;
+    int frame_count;
+    /* "ok", "no-audio" or NULL when the file was never transcribed. */
+    char *transcript_status;
+    int segment_count;
+} GtklipIndexRow;
+
+void gtklip_index_row_free(GtklipIndexRow *row);
+/* One row per files entry with its frame and transcript counts, for the index browser. */
+GPtrArray *db_index_report(GtklipDb *db, GError **error);
+
 /* Caller owns the array and each GtklipEmbedding (free with gtklip_embedding_free). */
 GPtrArray *db_get_all_embeddings(GtklipDb *db, GError **error);
 void gtklip_embedding_free(GtklipEmbedding *row);
