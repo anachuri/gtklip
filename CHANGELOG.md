@@ -1,5 +1,28 @@
 # Cambios
 
+## Rendimiento del indexado
+
+Mediciones y cambios en `OPTIMIZACION-rendimiento.md`. En el corpus de 6 videos de 60 s (180 frames), el indexado pasó de 11,5 s a 7,9 s (−32%) y el user time de 100 s a 50 s:
+
+- ONNX Runtime intra-op pasa de todos los núcleos a `MIN(núcleos, 4)`: el modelo batch=1 no escala más allá y 4 threads es ~12% más rápido por frame.
+- La extracción de frames corre en un hilo productor mientras el hilo principal embebe e indexa (productor-consumidor sobre `GAsyncQueue`). ORT `Run()` sigue siendo single-threaded.
+- Los frames se embeben en lotes de 8 (`clip_vision_embed_files`): un solo `Run` por lote, ~20% más rápido que de a uno, con embeddings idénticos. Si el modelo no aceptara batch, cae a inferencia individual.
+- SQLite abre en `journal_mode=WAL` con `busy_timeout`.
+
+`ORT_ENABLE_ALL` se probó y es peor (+75% tiempo, +210 MB): se mantiene `ORT_ENABLE_EXTENDED`. No se migró a libav (spawn ~1% del total), ni a tmpfs para los JPEG (~2%, ruido), ni a float16/INT8 (documentado en el informe).
+
+## Búsqueda aproximada (IVF)
+
+La búsqueda por frames ya no recorre siempre toda la tabla. Cuando `frames` supera 4096 filas (ajustable con la clave `ivf_min_frames` en `meta`), la primera búsqueda arma un índice IVF en la misma base:
+
+- `ivf_centroids` guarda los centroides de un k-means esférico sobre los embeddings (semilla fija: mismo índice para los mismos datos).
+- `ivf_cells` guarda la celda de cada frame.
+- La consulta ordena los centroides por coseno, toma las `ivf_nprobe` celdas más cercanas (⅛ de los centroides, entre 4 y 32; ajustable con `ivf_nprobe`) y compara solo contra los frames de esas celdas. El orden final sigue siendo coseno exacto.
+
+Cada INSERT o DELETE de `frames` marca `ivf_state='dirty'` y la próxima búsqueda reconstruye el índice en una transacción. Si el índice no aplica o falla, la búsqueda cae al scan exacto anterior. Por debajo del umbral el comportamiento no cambia.
+
+El test `ivf` (`meson test -C build --suite fast`) inserta 610 embeddings en 6 clusters, reconstruye el índice y comprueba que el top-10 ANN queda en el cluster de la consulta.
+
 ## Auditoría
 
 Revisión del código C el 22 de diciembre de 2026. Lo que se arregló:

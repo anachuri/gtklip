@@ -82,6 +82,7 @@ core = files(
   'src/indexer/pipeline.c',
   'src/search/cosine_similarity.c',
   'src/search/search.c',
+  'src/search/ivf.c',
   'src/inference/ort_util.c',
   'src/inference/clip_vision.c',
   'src/inference/mclip_text.c',
@@ -154,6 +155,20 @@ test_frames = executable(
 )
 test('frames', test_frames, suite: 'fast')
 
+test_ivf = executable(
+  'test_ivf',
+  sources: [
+    'tests/test_ivf.c',
+    'src/common.c',
+    'src/indexer/db.c',
+    'src/search/cosine_similarity.c',
+    'src/search/ivf.c',
+  ],
+  include_directories: inc,
+  dependencies: [glib, sqlite, libm],
+)
+test('ivf', test_ivf, suite: 'fast')
+
 test_preview = executable(
   'test_preview',
   sources: ['tests/test_preview.c', 'src/common.c', 'src/paths.c', 'src/indexer/preview.c'],
@@ -192,6 +207,14 @@ test_mclip = executable(
   build_rpath: ort_rpath,
 )
 test('mclip', test_mclip, suite: 'models', timeout: 30)
+
+executable(
+  'bench_index',
+  sources: ['tests/bench_index.c', core],
+  include_directories: inc,
+  dependencies: [glib, pixbuf, dependency('gio-2.0'), sqlite, ort, whisper, libm],
+  build_rpath: ort_rpath,
+)
 
 test_semantic = executable(
   'test_semantic',

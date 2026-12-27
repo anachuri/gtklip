@@ -145,7 +145,7 @@ Un frame de visión.
 | `embedding` | BLOB | 512 float32, ya normalizados L2 |
 | `thumbnail_path` | TEXT | JPEG en `$XDG_CACHE_HOME/gtklip/frames/` |
 
-Frames e Imagen leen todas las filas y ordenan por coseno. Frames embebe la frase. Imagen embebe el archivo elegido.
+Frames e Imagen leen las filas y ordenan por coseno. Con suficientes frames, primero consultan el índice IVF aproximado (ver `ivf_centroids`/`ivf_cells`); si el índice no aplica o falla, caen al scan exacto. Frames embebe la frase. Imagen embebe el archivo elegido.
 
 ### `meta`
 
@@ -191,6 +191,12 @@ Tabla virtual FTS5, contenido externo de `transcript_segments`. Indexa solo `tex
 
 La consulta parte la frase en palabras y envuelve cada una en comillas, para que el texto del usuario no entre como operador de FTS. El orden es `bm25` (más bajo es mejor). El modo Texto muestra solo estos resultados, con la cita y la etiqueta “audio”. Frames e Imagen no consultan esta tabla: comparan un embedding de 512 dimensiones contra los frames guardados. Frames embebe la frase con el modelo de texto. Imagen embebe el archivo elegido con el modelo de visión, con el mismo recorte al centro de 224×224 que usa ffmpeg al indexar. El modelo de texto y el de visión se quedan en memoria después de la primera vez que cada uno corre en esa sesión.
 
+### `ivf_centroids` y `ivf_cells`
+
+Índice aproximado para la búsqueda por frames (ANN). Cuando `frames` supera `ivf_min_frames` (4096 por defecto, ajustable en `meta`), la primera búsqueda arma el índice: k-means esférico sobre los embeddings guarda sus centroides en `ivf_centroids` y la celda de cada frame en `ivf_cells`. Cada consulta ordena los centroides por coseno, toma las `ivf_nprobe` celdas más cercanas (⅛ de los centroides, entre 4 y 32; también ajustable en `meta`) y compara la frase o imagen solo contra los frames de esas celdas. Los candidatos se reordenan por coseno exacto antes de mostrarse.
+
+Cada INSERT o DELETE de `frames` marca `ivf_state='dirty'` en `meta`; la próxima búsqueda reconstruye el índice dentro de una transacción. Si la reconstrucción falla o el índice no está listo, la búsqueda cae al scan exacto de siempre. Por debajo del umbral no se usa: el scan completo ya es instantáneo y exacto.
+
 ## Tests
 
 ```sh
@@ -210,6 +216,7 @@ meson test -C build
 - La consulta se manda tal cual. Este modelo se entrenó con texto plano, no con el prefijo inglés "a photo of".
 - El BPE de CLIP sigue en el repo para el test `tokenizer`. La búsqueda no lo usa.
 - Los embeddings se normalizan L2 antes de comparar. La similitud es el coseno.
+- La búsqueda por frames usa un índice IVF propio (k-means + celdas en SQLite) cuando el índice crece; por debajo del umbral o si el índice falta, el coseno es exacto. No hay dependencia externa: el ANN es código C en `src/search/ivf.c`.
 - Cada selección agrega o reemplaza solo esos archivos. No hay un botón que borre el índice entero.
 - El audio lo transcribe whisper.cpp 1.6.2 con el modelo multilingüe `ggml-base.bin`. El idioma se detecta solo. La búsqueda de lo dicho es FTS5, no un embedding. Transcribir no recalcula los frames.
 

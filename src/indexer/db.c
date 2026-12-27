@@ -8,7 +8,12 @@ struct GtklipDb {
     sqlite3 *db;
     sqlite3_stmt *insert_stmt;
     sqlite3_stmt *insert_transcript_stmt;
+    sqlite3_stmt *ivf_dirty_stmt;
 };
+
+static const char *ivf_dirty_sql =
+    "INSERT INTO meta (key, value) VALUES ('ivf_state', 'dirty') "
+    "ON CONFLICT(key) DO UPDATE SET value = 'dirty'";
 
 static gboolean db_fail(GtklipDb *db, int rc, GError **error) {
     g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_DB, "SQLite (%d): %s", rc, sqlite3_errmsg(db->db));
@@ -27,6 +32,10 @@ static gboolean db_exec(GtklipDb *db, const char *sql, GError **error) {
     return TRUE;
 }
 
+static gboolean db_ivf_mark_dirty(GtklipDb *db, GError **error) {
+    return db_exec(db, ivf_dirty_sql, error);
+}
+
 GtklipDb *db_init(const char *path, GError **error) {
     g_autofree char *parent = g_path_get_dirname(path);
     if (g_mkdir_with_parents(parent, 0700) != 0) {
@@ -40,6 +49,11 @@ GtklipDb *db_init(const char *path, GError **error) {
     if (rc != SQLITE_OK) {
         g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_DB, "No se pudo abrir %s (%d): %s", path, rc,
                     db->db != NULL ? sqlite3_errmsg(db->db) : "sqlite3_open_v2");
+        db_close(db);
+        return NULL;
+    }
+
+    if (!db_exec(db, "PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;", error)) {
         db_close(db);
         return NULL;
     }
@@ -91,7 +105,16 @@ GtklipDb *db_init(const char *path, GError **error) {
         "  INSERT INTO transcript_fts(transcript_fts, rowid, text) VALUES ('delete', old.id, old.text);"
         "END;"
         "CREATE INDEX IF NOT EXISTS idx_frames_file_path ON frames(file_path);"
-        "CREATE INDEX IF NOT EXISTS idx_transcript_segments_file_path ON transcript_segments(file_path);";
+        "CREATE INDEX IF NOT EXISTS idx_transcript_segments_file_path ON transcript_segments(file_path);"
+        "CREATE TABLE IF NOT EXISTS ivf_centroids ("
+        "  id INTEGER PRIMARY KEY,"
+        "  vector BLOB NOT NULL"
+        ");"
+        "CREATE TABLE IF NOT EXISTS ivf_cells ("
+        "  frame_id INTEGER PRIMARY KEY,"
+        "  cell INTEGER NOT NULL"
+        ");"
+        "CREATE INDEX IF NOT EXISTS idx_ivf_cells_cell ON ivf_cells(cell);";
     if (!db_exec(db, schema, error)) {
         db_close(db);
         return NULL;
@@ -116,7 +139,18 @@ GtklipDb *db_init(const char *path, GError **error) {
         db_close(db);
         return NULL;
     }
+
+    rc = sqlite3_prepare_v2(db->db, ivf_dirty_sql, -1, &db->ivf_dirty_stmt, NULL);
+    if (rc != SQLITE_OK) {
+        db_fail(db, rc, error);
+        db_close(db);
+        return NULL;
+    }
     return db;
+}
+
+sqlite3 *db_handle(GtklipDb *db) {
+    return db != NULL ? db->db : NULL;
 }
 
 void db_close(GtklipDb *db) {
@@ -128,6 +162,9 @@ void db_close(GtklipDb *db) {
     }
     if (db->insert_transcript_stmt != NULL) {
         sqlite3_finalize(db->insert_transcript_stmt);
+    }
+    if (db->ivf_dirty_stmt != NULL) {
+        sqlite3_finalize(db->ivf_dirty_stmt);
     }
     if (db->db != NULL) {
         sqlite3_close(db->db);
@@ -141,6 +178,9 @@ gboolean db_clear(GtklipDb *db, GError **error) {
                    "INSERT INTO transcript_fts(transcript_fts) VALUES('rebuild');"
                    "DELETE FROM transcript_state;"
                    "DELETE FROM frames;"
+                   "DELETE FROM ivf_cells;"
+                   "DELETE FROM ivf_centroids;"
+                   "INSERT OR REPLACE INTO meta (key, value) VALUES ('ivf_state', 'dirty');"
                    "DELETE FROM files;",
                    error);
 }
@@ -179,6 +219,11 @@ gboolean db_insert_embedding(GtklipDb *db, const char *file_path, double timesta
     if (rc != SQLITE_DONE) {
         return db_fail(db, rc, error);
     }
+    sqlite3_reset(db->ivf_dirty_stmt);
+    rc = sqlite3_step(db->ivf_dirty_stmt);
+    if (rc != SQLITE_DONE) {
+        return db_fail(db, rc, error);
+    }
     return TRUE;
 }
 
@@ -202,7 +247,10 @@ static gboolean db_exec_path(GtklipDb *db, const char *sql, const char *file_pat
 }
 
 gboolean db_delete_file_frames(GtklipDb *db, const char *file_path, GError **error) {
-    return db_exec_path(db, "DELETE FROM frames WHERE file_path = ?", file_path, error);
+    if (!db_exec_path(db, "DELETE FROM frames WHERE file_path = ?", file_path, error)) {
+        return FALSE;
+    }
+    return db_ivf_mark_dirty(db, error);
 }
 
 gboolean db_delete_file_transcript(GtklipDb *db, const char *file_path, GError **error) {

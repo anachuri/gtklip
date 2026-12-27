@@ -3,3 +3,4 @@ third_party/onnxruntime/
 models/
 third_party/whisper.cpp/
 *.sqlite
+benchdata/

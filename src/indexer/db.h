@@ -3,6 +3,7 @@
 #include "common.h"
 
 typedef struct GtklipDb GtklipDb;
+typedef struct sqlite3 sqlite3;
 
 typedef struct {
     char *file_path;
@@ -14,6 +15,8 @@ typedef struct {
 
 GtklipDb *db_init(const char *path, GError **error);
 void db_close(GtklipDb *db);
+/* Raw handle for index maintenance modules. The caller must not close it. */
+sqlite3 *db_handle(GtklipDb *db);
 
 gboolean db_clear(GtklipDb *db, GError **error);
 gboolean db_begin(GtklipDb *db, GError **error);

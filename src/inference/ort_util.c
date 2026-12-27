@@ -155,7 +155,13 @@ OrtModel *ort_model_load(const char *path, GError **error) {
         return NULL;
     }
 
+    /* Batch-1 ViT-B/32 does not scale past ~4 intra-op threads on this
+       hardware; extra threads only add sync overhead (measured: 4 threads
+       ~0.029 s/frame vs 12 threads ~0.032 s/frame on a 12-thread CPU). */
     int threads = (int)g_get_num_processors();
+    if (threads > 4) {
+        threads = 4;
+    }
     if (threads < 1) {
         threads = 1;
     }

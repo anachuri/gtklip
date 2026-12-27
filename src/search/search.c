@@ -2,6 +2,7 @@
 #include "search/search.h"
 
 #include "search/cosine_similarity.h"
+#include "search/ivf.h"
 
 void search_hit_free(SearchHit *hit) {
     if (hit == NULL) {
@@ -34,9 +35,18 @@ GPtrArray *search_by_embedding(const float *query_embed, GtklipDb *db, int limit
         limit = 48;
     }
 
-    GPtrArray *rows = db_get_all_embeddings(db, error);
-    if (rows == NULL) {
-        return NULL;
+    GPtrArray *rows = ivf_candidates(db, query_embed);
+    if (rows == NULL || rows->len == 0) {
+        if (rows != NULL) {
+            for (guint i = 0; i < rows->len; i++) {
+                gtklip_embedding_free(rows->pdata[i]);
+            }
+            g_ptr_array_free(rows, TRUE);
+        }
+        rows = db_get_all_embeddings(db, error);
+        if (rows == NULL) {
+            return NULL;
+        }
     }
 
     GPtrArray *hits = g_ptr_array_new();
