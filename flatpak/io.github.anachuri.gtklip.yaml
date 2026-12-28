@@ -1,0 +1,92 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/flatpak/flatpak-builder/main/data/flatpak-manifest.schema.json
+app-id: io.github.anachuri.gtklip
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+command: gtklip
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  # Descarga de modelos (CLIP, Whisper) desde HuggingFace en el primer uso.
+  - --share=network
+  # La app indexa videos/audios arbitrarios del usuario: requiere acceso amplio.
+  # Alternativa a evaluar: document portal + FileChooser (rediseño mayor).
+  - --filesystem=host
+  # Diálogos de archivos y apertura de URIs vía xdg-desktop-portal.
+  - --talk-name=org.freedesktop.portal.*
+
+modules:
+  # ONNX Runtime 1.32.0 (MIT). Binario oficial de Microsoft como fuente declarada;
+  # existe precedente en Flathub (net.mkiol.SpeechNote). Si el review lo exige,
+  # se puede compilar desde fuente (cmake, ~1 h de build).
+  - name: onnxruntime
+    buildsystem: simple
+    build-commands:
+      - install -d /app/lib /app/include
+      - cp -a onnxruntime-linux-*/lib/. /app/lib/
+      - cp -a onnxruntime-linux-*/include/. /app/include/
+      - |
+        cat > /app/lib/pkgconfig/libonnxruntime.pc <<'EOF'
+        prefix=/app
+        libdir=${prefix}/lib
+        includedir=${prefix}/include
+
+        Name: onnxruntime
+        Description: ONNX runtime
+        Version: 1.32.0
+        Libs: -L${libdir} -lonnxruntime
+        Cflags: -I${includedir}
+        EOF
+    sources:
+      - type: archive
+        only-arches: [x86_64]
+        url: https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz
+        sha256: bb169b7e374731730d2ae406fb39de7be4b315f413a9132efe896261c31bb503
+      - type: archive
+        only-arches: [aarch64]
+        url: https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-aarch64-1.32.0.tgz
+        sha256: 81a46251dd90da4122f4b9ceb4433f836fbc79ee1eddffca7c09033af81a1939
+
+  # whisper.cpp 1.6.2 compilado desde fuente (MIT). Produce libwhisper.a con
+  # ggml incluido, igual que scripts/fetch-deps.sh.
+  - name: whisper.cpp
+    buildsystem: simple
+    build-commands:
+      - make -C whisper.cpp-1.6.2 libwhisper.a -j"$(nproc)"
+      - install -d /app/whisper
+      - cp whisper.cpp-1.6.2/libwhisper.a /app/whisper/
+      - cp whisper.cpp-1.6.2/*.h /app/whisper/
+    sources:
+      - type: archive
+        url: https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.6.2.tar.gz
+        sha256: da7988072022acc3cfa61b370b3c51baad017f1900c3dc4e68cb276499f66894
+
+  # ffmpeg/ffprobe CLI compilados desde fuente, solo LGPL (sin --enable-gpl ni
+  # libs no libres). La app los ejecuta como subprocesos para extraer frames,
+  # audio y previews. Los codecs GPL (x264/x265/fdk-aac) no están; si se
+  # necesitan, la extensión org.freedesktop.Platform.ffmpeg-full es opt-in.
+  - name: ffmpeg
+    buildsystem: simple
+    build-commands:
+      - ./configure --prefix=/app --disable-doc --disable-ffplay --disable-gpl --disable-nonfree
+      - make -j"$(nproc)"
+      - make install
+    sources:
+      - type: archive
+        url: https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
+        sha256: 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+
+  - name: gtklip
+    buildsystem: meson
+    build-options:
+      env:
+        # El .pc de onnxruntime declara libdir=/app/lib (reescrito arriba).
+        PKG_CONFIG_PATH: /app/lib/pkgconfig
+    config-opts:
+      - -Dwhisper_dir=/app/whisper
+    sources:
+      - type: dir
+        path: ..

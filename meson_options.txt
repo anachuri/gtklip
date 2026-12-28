@@ -1,0 +1,6 @@
+option(
+  'whisper_dir',
+  type: 'string',
+  value: '',
+  description: 'Directorio con libwhisper.a y los headers de whisper.cpp (vacío = third_party/whisper.cpp)',
+)

@@ -90,13 +90,18 @@ core = files(
   'src/indexer/transcribe.c',
 )
 
-whisper_inc = include_directories('third_party/whisper.cpp')
-if not fs.exists('third_party/whisper.cpp/libwhisper.a')
-  error('No se encontró whisper.cpp. Ejecutá scripts/fetch-deps.sh.')
+whisper_dir = get_option('whisper_dir')
+if whisper_dir == ''
+  whisper_dir = 'third_party/whisper.cpp'
+endif
+whisper_inc = include_directories(whisper_dir)
+whisper_lib = meson.current_source_dir() / whisper_dir / 'libwhisper.a'
+if not fs.exists(whisper_lib)
+  error('No se encontró whisper.cpp. Ejecutá scripts/fetch-deps.sh o pasá -Dwhisper_dir.')
 endif
 whisper = declare_dependency(
   include_directories: whisper_inc,
-  link_args: [meson.current_source_dir() / 'third_party' / 'whisper.cpp' / 'libwhisper.a'],
+  link_args: [whisper_lib],
   dependencies: [cc.find_library('stdc++'), cc.find_library('pthread'), libm],
 )
 
@@ -113,6 +118,10 @@ install_data(
 install_data(
   'data/io.github.anachuri.gtklip.desktop',
   install_dir: join_paths(get_option('datadir'), 'applications'),
+)
+install_data(
+  'data/io.github.anachuri.gtklip.metainfo.xml',
+  install_dir: join_paths(get_option('datadir'), 'metainfo'),
 )
 
 executable(
