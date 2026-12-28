@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=gtklip
+GenericName=Video and audio search
+Comment=Busca escenas y diálogo dentro de videos y audios locales
+Exec=gtklip
+Icon=org.gtklip.Gtklip
+Terminal=false
+Categories=AudioVideo;Video;Audio;
+Keywords=video;audio;search;búsqueda;clip;whisper;
+StartupNotify=true

@@ -105,6 +105,16 @@ if not soup.found()
   error('No se encontró libsoup-3.0. Instalá libsoup-3.0-dev o el paquete equivalente de tu distribución.')
 endif
 
+install_data(
+  'gtklip.png',
+  install_dir: join_paths(get_option('datadir'), 'icons', 'hicolor', 'scalable', 'apps'),
+  rename: 'org.gtklip.Gtklip.png',
+)
+install_data(
+  'data/org.gtklip.Gtklip.desktop',
+  install_dir: join_paths(get_option('datadir'), 'applications'),
+)
+
 executable(
   'gtklip',
   sources: ['src/main.c', 'src/model_download.c', 'src/ui/window.c', 'src/ui/search_bar.c', 'src/ui/color_scheme.c', core],
