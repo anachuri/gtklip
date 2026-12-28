@@ -65,6 +65,15 @@ modules:
         url: https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.6.2.tar.gz
         sha256: da7988072022acc3cfa61b370b3c51baad017f1900c3dc4e68cb276499f66894
 
+  # dav1d: decoder AV1/AVIF (BSD-2). El decoder nativo de ffmpeg no soporta
+  # AV1 de 10 bits (YouTube y la mayoría del contenido AV1 actual).
+  - name: dav1d
+    buildsystem: meson
+    sources:
+      - type: archive
+        url: https://github.com/videolan/dav1d/archive/refs/tags/1.5.1.tar.gz
+        sha256: fa635e2bdb25147b1384007c83e15de44c589582bb3b9a53fc1579cb9d74b695
+
   # ffmpeg/ffprobe CLI compilados desde fuente, solo LGPL (sin --enable-gpl ni
   # libs no libres). La app los ejecuta como subprocesos para extraer frames,
   # audio y previews. Los codecs GPL (x264/x265/fdk-aac) no están; si se
@@ -72,7 +81,7 @@ modules:
   - name: ffmpeg
     buildsystem: simple
     build-commands:
-      - cd ffmpeg-7.1.1 && ./configure --prefix=/app --disable-doc --disable-ffplay --disable-gpl --disable-nonfree && make -j"$(nproc)" && make install
+      - cd ffmpeg-7.1.1 && ./configure --prefix=/app --disable-doc --disable-ffplay --disable-gpl --disable-nonfree --enable-libdav1d && make -j"$(nproc)" && make install
     sources:
       - type: archive
         strip-components: 0
