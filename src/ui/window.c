@@ -212,12 +212,14 @@ static void open_video(AppState *state, const SearchHit *hit) {
     gboolean opened = FALSE;
 
     if (g_find_program_in_path("mpv") != NULL) {
-        char *argv[] = {"mpv", "--start", start, hit->file_path, NULL};
+        g_autofree char *start_opt = g_strdup_printf("--start=%s", start);
+        char *argv[] = {"mpv", start_opt, hit->file_path, NULL};
         opened = try_spawn(argv, &error);
     }
     if (!opened && g_find_program_in_path("vlc") != NULL) {
         g_clear_error(&error);
-        char *argv[] = {"vlc", "--start-time", start, hit->file_path, NULL};
+        g_autofree char *start_opt = g_strdup_printf("--start-time=%s", start);
+        char *argv[] = {"vlc", start_opt, hit->file_path, NULL};
         opened = try_spawn(argv, &error);
     }
     if (!opened) {
