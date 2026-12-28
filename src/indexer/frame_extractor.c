@@ -43,7 +43,7 @@ gboolean frame_extractor_extract(const char *file_path, const char *out_dir, dou
      * last kept one is already interval_seconds old. showinfo prints pts_time. */
     g_autofree char *filter = g_strdup_printf(
         "select='eq(n,0)+gt(scene,0.3)+gte(t-prev_selected_t,%g)',"
-        "scale=224:224:force_original_aspect_ratio=increase,crop=224:224,showinfo",
+        "scale=224:224:force_original_aspect_ratio=increase,crop=224:224,format=yuvj420p,showinfo",
         interval_seconds);
     g_autofree char *pattern = g_build_filename(out_dir, "frame_%06d.jpg", NULL);
 

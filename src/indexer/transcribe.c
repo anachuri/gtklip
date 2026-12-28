@@ -207,7 +207,7 @@ static GPtrArray *extract_transcript_thumbs(const char *file_path, const char *t
     g_autofree char *pattern = g_build_filename(thumb_dir, "thumb_%06d.jpg", NULL);
     char *argv[] = {"ffmpeg",   "-nostdin", "-hide_banner", "-loglevel", "info", "-y", "-an",
                     "-skip_frame", "nokey", "-i", (char *)file_path, "-vf",
-                    "select='eq(n,0)+gte(t-prev_selected_t,2)',scale=320:-2,showinfo",
+                    "select='eq(n,0)+gte(t-prev_selected_t,2)',scale=320:-2,format=yuvj420p,showinfo",
                     "-vsync",   "vfr",      "-q:v", "4", pattern, NULL};
     g_autofree char *stderr_buf = NULL;
     int status = 0;
