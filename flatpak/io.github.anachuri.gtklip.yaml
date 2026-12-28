@@ -1,7 +1,7 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/flatpak/flatpak-builder/main/data/flatpak-manifest.schema.json
 app-id: io.github.anachuri.gtklip
 runtime: org.gnome.Platform
-runtime-version: '48'
+runtime-version: '50'
 sdk: org.gnome.Sdk
 command: gtklip
 
@@ -26,8 +26,8 @@ modules:
     buildsystem: simple
     build-commands:
       - install -d /app/lib /app/include
-      - cp -a onnxruntime-linux-*/lib/. /app/lib/
-      - cp -a onnxruntime-linux-*/include/. /app/include/
+      - cp -a lib/. /app/lib/
+      - cp -a include/. /app/include/
       - |
         cat > /app/lib/pkgconfig/libonnxruntime.pc <<'EOF'
         prefix=/app
@@ -61,6 +61,7 @@ modules:
       - cp whisper.cpp-1.6.2/*.h /app/whisper/
     sources:
       - type: archive
+        strip-components: 0
         url: https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v1.6.2.tar.gz
         sha256: da7988072022acc3cfa61b370b3c51baad017f1900c3dc4e68cb276499f66894
 
@@ -71,11 +72,10 @@ modules:
   - name: ffmpeg
     buildsystem: simple
     build-commands:
-      - ./configure --prefix=/app --disable-doc --disable-ffplay --disable-gpl --disable-nonfree
-      - make -j"$(nproc)"
-      - make install
+      - cd ffmpeg-7.1.1 && ./configure --prefix=/app --disable-doc --disable-ffplay --disable-gpl --disable-nonfree && make -j"$(nproc)" && make install
     sources:
       - type: archive
+        strip-components: 0
         url: https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
         sha256: 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
 

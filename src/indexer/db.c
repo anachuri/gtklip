@@ -314,7 +314,7 @@ GPtrArray *db_index_report(GtklipDb *db, GError **error) {
         db_fail(db, rc, error);
         return NULL;
     }
-    GPtrArray *rows = g_ptr_array_new_with_free_func(gtklip_index_row_free);
+    GPtrArray *rows = g_ptr_array_new_with_free_func((GDestroyNotify)gtklip_index_row_free);
     while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
         GtklipIndexRow *row = g_new0(GtklipIndexRow, 1);
         const char *path = (const char *)sqlite3_column_text(stmt, 0);

@@ -4,3 +4,8 @@ models/
 third_party/whisper.cpp/
 *.sqlite
 benchdata/
+
+# Flatpak
+repo/
+build-dir*/
+.flatpak-builder/
