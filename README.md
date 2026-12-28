@@ -165,6 +165,3 @@ src/search/     coseno, índice IVF, búsqueda por embedding y FTS5
 src/ui/         ventana GTK 4, pestañas Búsqueda/Indexado
 ```
 
-## Fuera de alcance
-
-Integración con el shell del escritorio (search provider), indexado masivo de bibliotecas enteras, GPU, y cuantización de modelos.

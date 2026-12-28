@@ -2094,7 +2094,7 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     GtkWidget *window = gtk_application_window_new(app);
     state->window = window;
     gtk_window_set_title(GTK_WINDOW(window), "gtklip");
-    gtk_window_set_icon_name(GTK_WINDOW(window), "org.gtklip.Gtklip");
+    gtk_window_set_icon_name(GTK_WINDOW(window), "io.github.anachuri.gtklip");
     gtk_window_set_default_size(GTK_WINDOW(window), 1100, 720);
     g_object_set_data_full(G_OBJECT(window), "state", state, state_free);
     g_signal_connect(window, "close-request", G_CALLBACK(on_close_request), state);

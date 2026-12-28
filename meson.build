@@ -108,10 +108,10 @@ endif
 install_data(
   'gtklip.png',
   install_dir: join_paths(get_option('datadir'), 'icons', 'hicolor', 'scalable', 'apps'),
-  rename: 'org.gtklip.Gtklip.png',
+  rename: 'io.github.anachuri.gtklip.png',
 )
 install_data(
-  'data/org.gtklip.Gtklip.desktop',
+  'data/io.github.anachuri.gtklip.desktop',
   install_dir: join_paths(get_option('datadir'), 'applications'),
 )
 

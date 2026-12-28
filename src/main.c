@@ -41,7 +41,7 @@ static void activate(GtkApplication *app, gpointer user_data) {
 }
 
 int main(int argc, char **argv) {
-    GtkApplication *app = gtk_application_new("org.gtklip.Gtklip", G_APPLICATION_FLAGS_NONE);
+    GtkApplication *app = gtk_application_new("io.github.anachuri.gtklip", G_APPLICATION_FLAGS_NONE);
     GSimpleAction *quit = g_simple_action_new("quit", NULL);
     g_signal_connect(quit, "activate", G_CALLBACK(on_quit), app);
     g_action_map_add_action(G_ACTION_MAP(app), G_ACTION(quit));
