@@ -374,6 +374,7 @@ static gpointer job_thread(gpointer data) {
     GtklipModelDownload *download = job->download;
     g_autoptr(GError) error = NULL;
     gboolean ok = TRUE;
+    g_warning("[models] iniciando descarga kind=%d en %s", (int)job->kind, job->user_dir);
 
     const DownloadItem *sets[2];
     guint n_sets = 0;
@@ -447,6 +448,11 @@ static gpointer job_thread(gpointer data) {
         g_unlink(st_path);
     }
 
+    if (!ok) {
+        g_warning("[models] descarga falló: %s", error != NULL ? error->message : "error desconocido");
+    } else {
+        g_warning("[models] descarga completa");
+    }
     DoneMessage *done = g_new0(DoneMessage, 1);
     done->download = download;
     done->ok = ok;
