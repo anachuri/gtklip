@@ -27,4 +27,18 @@
   <releases>
     <release version="0.1.0" date="2026-12-28"/>
   </releases>
+  <screenshots>
+    <screenshot type="default">
+      <image type="source">https://raw.githubusercontent.com/anachuri/gtklip/main/data/screenshots/busqueda-visual.png</image>
+      <caption>Búsqueda visual por escena</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source">https://raw.githubusercontent.com/anachuri/gtklip/main/data/screenshots/resultados.png</image>
+      <caption>Resultados con vista previa</caption>
+    </screenshot>
+    <screenshot>
+      <image type="source">https://raw.githubusercontent.com/anachuri/gtklip/main/data/screenshots/indexado.png</image>
+      <caption>Estado del indexado por archivo</caption>
+    </screenshot>
+  </screenshots>
 </component>
