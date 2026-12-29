@@ -98,5 +98,5 @@ modules:
       - -Dwhisper_dir=/app/whisper
     sources:
       - type: archive
-        url: https://github.com/anachuri/gtklip/archive/refs/tags/0.1.1.tar.gz
-        sha256: 522b36cad7b5cc06495940a44a149bdbe5c29233c5dc8227742aed5f689821da
+        url: https://github.com/anachuri/gtklip/archive/refs/tags/0.1.2.tar.gz
+        sha256: dc45027ebd5bc87aad2f5656ac808b82b2d0ab88281e1300e76c5534af57b4f5
