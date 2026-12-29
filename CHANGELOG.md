@@ -1,5 +1,13 @@
 # Cambios
 
+## Descarga de modelos completa en el primer arranque
+
+La asistente de primer arranque ahora descarga también `ggml-base.bin` (Whisper, ~148 MB) junto a los modelos CLIP. Antes solo bajaba los de visión/texto, así que en instalaciones sin `./models` (Flatpak, `meson install`) la transcripción fallaba con "Faltan los archivos necesarios para transcribir audio". `gtklip_models_user_dir()` se movió a `paths.c` y la transcripción busca `ggml-base.bin` también en el directorio de datos del usuario cuando el directorio de modelos resuelve a otro lado.
+
+## Log en archivo
+
+Los mensajes de la aplicación (dominio `gtklip`, más warnings/errors de cualquier librería) se copian además a `<cache>/logs/gtklip.log` — en Linux `~/.cache/gtklip/logs/gtklip.log` y en Flatpak `~/.var/app/io.github.anachuri.gtklip/cache/gtklip/logs/gtklip.log`. stderr/journal siguen funcionando igual. Si el archivo supera 1 MB se rota a `gtklip.log.1`.
+
 ## Pestaña Indexado
 
 La ventana ahora tiene dos pestañas: **Búsqueda** (la interfaz de siempre) e **Indexado**, que lista cada archivo con su cantidad de escenas, el estado del texto (frases transcriptas, sin audio o pendiente) y la duración. El botón "Seleccionar archivos" vive en la pestaña Indexado, que es donde se alimenta el índice. El mensaje de estado ya no solo cuenta pendientes: avisa que hay que revisar la pestaña Indexado.

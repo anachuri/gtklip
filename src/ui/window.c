@@ -2072,7 +2072,7 @@ static void start_model_download(AppState *state) {
     gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(state->dl_bar), 0.0);
     gtk_widget_set_visible(state->dl_overlay, TRUE);
     g_autofree char *user_dir = gtklip_models_user_dir();
-    state->dl_download = gtklip_model_download_start(user_dir, MODELS_VISION_TEXT, dl_progress, dl_done, state);
+    state->dl_download = gtklip_model_download_start(user_dir, MODELS_ALL, dl_progress, dl_done, state);
 }
 
 /* ---------- window construction ---------- */
@@ -2293,7 +2293,8 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
         refresh_idle_status(state);
     }
 
-    if (!gtklip_models_ready(state->models_dir, MODELS_VISION_TEXT)) {
+    if (!gtklip_models_ready(state->models_dir, MODELS_VISION_TEXT) ||
+        !gtklip_models_ready(state->models_dir, MODELS_VOICE)) {
         start_model_download(state);
     }
     return window;

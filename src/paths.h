@@ -3,6 +3,8 @@
 /* Directory that contains clip-vision.onnx, mclip-text.onnx, mclip-vocab.txt and mclip-dense.bin.
  * Returns NULL if the vision model is not on disk yet. */
 char *gtklip_models_dir(void);
+/* User-writable directory where first-run models are downloaded. */
+char *gtklip_models_user_dir(void);
 
 char *gtklip_db_path(void);
 char *gtklip_cache_dir(void);

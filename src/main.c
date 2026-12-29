@@ -1,4 +1,5 @@
 #define G_LOG_DOMAIN "gtklip"
+#include "log_file.h"
 #include "ui/color_scheme.h"
 #include "ui/window.h"
 
@@ -41,6 +42,7 @@ static void activate(GtkApplication *app, gpointer user_data) {
 }
 
 int main(int argc, char **argv) {
+    gtklip_log_file_install();
     GtkApplication *app = gtk_application_new("io.github.anachuri.gtklip", G_APPLICATION_FLAGS_NONE);
     GSimpleAction *quit = g_simple_action_new("quit", NULL);
     g_signal_connect(quit, "activate", G_CALLBACK(on_quit), app);

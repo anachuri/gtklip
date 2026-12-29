@@ -1,7 +1,7 @@
 project(
   'gtklip',
   'c',
-  version: '0.1.0',
+  version: '0.1.1',
   default_options: ['c_std=c11', 'warning_level=2'],
 )
 
@@ -72,6 +72,7 @@ endif
 inc = include_directories('src')
 core = files(
   'src/common.c',
+  'src/log_file.c',
   'src/paths.c',
   'src/indexer/db.c',
   'src/indexer/missing.c',

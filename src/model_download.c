@@ -45,10 +45,6 @@ static const DownloadItem VOICE_ITEMS[] = {
      "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe", 147951465},
 };
 
-char *gtklip_models_user_dir(void) {
-    return g_build_filename(g_get_user_data_dir(), "gtklip", "models", NULL);
-}
-
 static char *sha256_of_file(const char *path) {
     GStatBuf st;
     if (g_stat(path, &st) != 0) {
@@ -379,14 +375,22 @@ static gpointer job_thread(gpointer data) {
     g_autoptr(GError) error = NULL;
     gboolean ok = TRUE;
 
-    const DownloadItem *items;
-    guint n_items;
+    const DownloadItem *sets[2];
+    guint n_sets = 0;
+    guint n_items[2] = {0, 0};
     if (job->kind == MODELS_VOICE) {
-        items = VOICE_ITEMS;
-        n_items = G_N_ELEMENTS(VOICE_ITEMS);
+        sets[n_sets] = VOICE_ITEMS;
+        n_items[n_sets] = G_N_ELEMENTS(VOICE_ITEMS);
+        n_sets++;
     } else {
-        items = VISION_TEXT_ITEMS;
-        n_items = G_N_ELEMENTS(VISION_TEXT_ITEMS);
+        sets[n_sets] = VISION_TEXT_ITEMS;
+        n_items[n_sets] = G_N_ELEMENTS(VISION_TEXT_ITEMS);
+        n_sets++;
+        if (job->kind == MODELS_ALL) {
+            sets[n_sets] = VOICE_ITEMS;
+            n_items[n_sets] = G_N_ELEMENTS(VOICE_ITEMS);
+            n_sets++;
+        }
     }
 
     if (g_mkdir_with_parents(job->user_dir, 0700) != 0) {
@@ -396,28 +400,38 @@ static gpointer job_thread(gpointer data) {
 
     g_autoptr(SoupSession) session = soup_session_new();
     double total_bytes = 0;
-    for (guint i = 0; i < n_items; i++) {
-        total_bytes += (double)items[i].expected_size;
+    for (guint s = 0; s < n_sets; s++) {
+        for (guint i = 0; i < n_items[s]; i++) {
+            total_bytes += (double)sets[s][i].expected_size;
+        }
     }
 
-    for (guint i = 0; ok && i < n_items; i++) {
-        if (download_cancelled(download)) {
-            g_set_error(&error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Descarga cancelada");
-            ok = FALSE;
-            break;
-        }
-        g_autofree char *path = g_build_filename(job->user_dir, items[i].filename, NULL);
-        if (file_matches(path, items[i].expected_size, items[i].sha256)) {
-            continue;
-        }
-        g_autofree char *label = g_strdup_printf("Descargando %s…", items[i].filename);
-        double base = 0;
-        for (guint j = 0; j < i; j++) {
-            base += (double)items[j].expected_size / total_bytes;
-        }
-        double span = (double)items[i].expected_size / total_bytes;
-        if (!fetch_item(download, session, &items[i], path, label, base, span, &error)) {
-            ok = FALSE;
+    for (guint s = 0; ok && s < n_sets; s++) {
+        for (guint i = 0; ok && i < n_items[s]; i++) {
+            const DownloadItem *item = &sets[s][i];
+            if (download_cancelled(download)) {
+                g_set_error(&error, GTKLIP_ERROR, GTKLIP_ERR_CANCELLED, "Descarga cancelada");
+                ok = FALSE;
+                break;
+            }
+            g_autofree char *path = g_build_filename(job->user_dir, item->filename, NULL);
+            if (file_matches(path, item->expected_size, item->sha256)) {
+                continue;
+            }
+            g_autofree char *label = g_strdup_printf("Descargando %s…", item->filename);
+            double base = 0;
+            for (guint ps = 0; ps < s; ps++) {
+                for (guint pi = 0; pi < n_items[ps]; pi++) {
+                    base += (double)sets[ps][pi].expected_size / total_bytes;
+                }
+            }
+            for (guint pi = 0; pi < i; pi++) {
+                base += (double)sets[s][pi].expected_size / total_bytes;
+            }
+            double span = (double)item->expected_size / total_bytes;
+            if (!fetch_item(download, session, item, path, label, base, span, &error)) {
+                ok = FALSE;
+            }
         }
     }
 

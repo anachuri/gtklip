@@ -1,4 +1,5 @@
 #include "model_download.h"
+#include "paths.h"
 
 #include <glib/gstdio.h>
 #include <stdio.h>

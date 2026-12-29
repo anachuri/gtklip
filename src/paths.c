@@ -59,6 +59,10 @@ char *gtklip_models_dir(void) {
     return NULL;
 }
 
+char *gtklip_models_user_dir(void) {
+    return g_build_filename(g_get_user_data_dir(), "gtklip", "models", NULL);
+}
+
 char *gtklip_db_path(void) {
     const char *env = g_getenv("GTKLIP_DB");
     if (env != NULL && env[0] != '\0') {

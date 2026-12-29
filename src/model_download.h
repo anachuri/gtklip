@@ -5,10 +5,8 @@
 typedef enum {
     MODELS_VISION_TEXT,
     MODELS_VOICE,
+    MODELS_ALL,
 } GtklipModelKind;
-
-/* User-writable directory where first-run models are downloaded. */
-char *gtklip_models_user_dir(void);
 
 /* TRUE when every file needed for kind already exists in user_dir (or anywhere
  * gtklip_models_dir() can find them). */

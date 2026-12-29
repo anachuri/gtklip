@@ -3,6 +3,7 @@
 
 #include "indexer/media_info.h"
 #include "inference/whisper_rt.h"
+#include "model_download.h"
 #include "paths.h"
 
 #include <glib/gstdio.h>
@@ -307,6 +308,16 @@ static gboolean transcribe_list(TranscribeRequest *request, GPtrArray *videos, G
         return FALSE;
     }
     g_autofree char *model_path = g_build_filename(request->models_dir, "ggml-base.bin", NULL);
+    if (!g_file_test(model_path, G_FILE_TEST_IS_REGULAR)) {
+        /* The voice model can live in the user data dir even when the vision
+         * models resolved elsewhere (e.g. ./models next to the sources). */
+        g_autofree char *user_models = gtklip_models_user_dir();
+        g_autofree char *user_path = g_build_filename(user_models, "ggml-base.bin", NULL);
+        if (g_file_test(user_path, G_FILE_TEST_IS_REGULAR)) {
+            g_free(model_path);
+            model_path = g_steal_pointer(&user_path);
+        }
+    }
     if (!g_file_test(model_path, G_FILE_TEST_IS_REGULAR)) {
         request->model_missing = TRUE;
         g_set_error(error, GTKLIP_ERROR, GTKLIP_ERR_VOICE_MISSING,
