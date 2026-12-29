@@ -8,6 +8,10 @@ La asistente de primer arranque ahora descarga también `ggml-base.bin` (Whisper
 
 Los mensajes de la aplicación (dominio `gtklip`, más warnings/errors de cualquier librería) se copian además a `<cache>/logs/gtklip.log` — en Linux `~/.cache/gtklip/logs/gtklip.log` y en Flatpak `~/.var/app/io.github.anachuri.gtklip/cache/gtklip/logs/gtklip.log`. stderr/journal siguen funcionando igual. Si el archivo supera 1 MB se rota a `gtklip.log.1`.
 
+## Apertura en reproductor externo con timestamp
+
+Al hacer clic en un resultado se prueba una lista ordenada de reproductores con argumentos de seek verificados: mpv (`--start`), vlc (`--start-time` + `--no-one-instance` para que el seek aplique aunque VLC ya esté abierto), celluloid (`--mpv-start`), haruna (`--start`), smplayer (`-start`) y mplayer (`-ss`). Si ninguno está, se usa `xdg-open` con el media fragment `#t=` en la URI. En Flatpak los reproductores del host no son visibles dentro del sandbox, así que se intentan vía `flatpak-spawn --host` cuando el usuario habilitó `--talk-name=org.freedesktop.Flatpak` (p. ej. con `flatpak override`); si no, cae al `xdg-open` con `#t=`.
+
 ## Pestaña Indexado
 
 La ventana ahora tiene dos pestañas: **Búsqueda** (la interfaz de siempre) e **Indexado**, que lista cada archivo con su cantidad de escenas, el estado del texto (frases transcriptas, sin audio o pendiente) y la duración. El botón "Seleccionar archivos" vive en la pestaña Indexado, que es donde se alimenta el índice. El mensaje de estado ya no solo cuenta pendientes: avisa que hay que revisar la pestaña Indexado.

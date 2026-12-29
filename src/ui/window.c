@@ -205,22 +205,80 @@ static gboolean try_spawn(char **argv, GError **error) {
                          NULL, NULL, NULL, error);
 }
 
+/* Inside Flatpak the sandbox PATH only sees the runtime, so host players are
+ * probed through flatpak-spawn --host. It fails fast when the app lacks
+ * --talk-name=org.freedesktop.Flatpak (e.g. no flatpak override). */
+static gboolean host_has_program(const char *name) {
+    g_autofree char *cmd =
+        g_strdup_printf("flatpak-spawn --host sh -c 'command -v %s >/dev/null 2>&1'", name);
+    g_autofree char *out = NULL;
+    g_autofree char *err_out = NULL;
+    gint exit_status = 0;
+    GError *spawn_error = NULL;
+    if (!g_spawn_command_line_sync(cmd, &out, &err_out, &exit_status, &spawn_error)) {
+        return FALSE;
+    }
+    return exit_status == 0;
+}
+
+/* Seek arguments verified against each player's CLI docs. seek1/seek2 are
+ * printf formats for the timestamp; a literal without %s is passed as-is
+ * (e.g. vlc needs --no-one-instance or an already-running VLC ignores
+ * --start-time). */
+typedef struct {
+    const char *name;
+    const char *seek1;
+    const char *seek2;
+} PlayerSpec;
+
+static const PlayerSpec PLAYER_SPECS[] = {
+    {"mpv", "--start=%s", NULL},
+    {"vlc", "--start-time=%s", "--no-one-instance"},
+    {"celluloid", "--mpv-start=%s", NULL},
+    {"haruna", "--start=%s", NULL},
+    {"smplayer", "-start", "%s"},
+    {"mplayer", "-ss", "%s"},
+};
+
+static gboolean open_with_player(const PlayerSpec *spec, const char *start, const char *path, gboolean sandboxed,
+                                 GError **error) {
+    gboolean present = sandboxed ? host_has_program(spec->name) : g_find_program_in_path(spec->name) != NULL;
+    if (!present) {
+        return FALSE;
+    }
+    g_autofree char *a1 = g_strdup_printf(spec->seek1, start);
+    g_autofree char *a2 = spec->seek2 != NULL ? g_strdup_printf(spec->seek2, start) : NULL;
+    char *argv[16];
+    int i = 0;
+    if (sandboxed) {
+        argv[i++] = "flatpak-spawn";
+        argv[i++] = "--host";
+    }
+    argv[i++] = (char *)spec->name;
+    argv[i++] = a1;
+    if (a2 != NULL) {
+        argv[i++] = a2;
+    }
+    argv[i++] = (char *)path;
+    argv[i] = NULL;
+    return try_spawn(argv, error);
+}
+
 static void open_video(AppState *state, const SearchHit *hit) {
     char start[64];
     g_snprintf(start, sizeof start, "%.3f", hit->timestamp_seconds);
     GError *error = NULL;
     gboolean opened = FALSE;
+    gboolean sandboxed = g_getenv("FLATPAK_ID") != NULL;
 
-    if (g_find_program_in_path("mpv") != NULL) {
-        g_autofree char *start_opt = g_strdup_printf("--start=%s", start);
-        char *argv[] = {"mpv", start_opt, hit->file_path, NULL};
-        opened = try_spawn(argv, &error);
+    if (sandboxed && g_find_program_in_path("flatpak-spawn") == NULL) {
+        sandboxed = FALSE;
     }
-    if (!opened && g_find_program_in_path("vlc") != NULL) {
-        g_clear_error(&error);
-        g_autofree char *start_opt = g_strdup_printf("--start-time=%s", start);
-        char *argv[] = {"vlc", start_opt, hit->file_path, NULL};
-        opened = try_spawn(argv, &error);
+    for (guint i = 0; i < G_N_ELEMENTS(PLAYER_SPECS) && !opened; i++) {
+        opened = open_with_player(&PLAYER_SPECS[i], start, hit->file_path, sandboxed, &error);
+        if (!opened) {
+            g_clear_error(&error);
+        }
     }
     if (!opened) {
         g_clear_error(&error);
@@ -237,7 +295,10 @@ static void open_video(AppState *state, const SearchHit *hit) {
            nothing opens). Its exit status is real, unlike an async spawn. */
         g_autofree char *uri = g_filename_to_uri(hit->file_path, NULL, NULL);
         if (uri != NULL) {
-            g_autofree char *quoted = g_shell_quote(uri);
+            /* Media fragment: players that support #t= seek to the hit
+               timestamp; the rest just ignore it and open at 0. */
+            g_autofree char *seek_uri = g_strdup_printf("%s#t=%s", uri, start);
+            g_autofree char *quoted = g_shell_quote(seek_uri);
             g_autofree char *cmd = g_strdup_printf("xdg-open %s", quoted);
             gint exit_status = 0;
             g_autofree char *out = NULL;
