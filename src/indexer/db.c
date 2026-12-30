@@ -422,6 +422,20 @@ int db_frame_count(GtklipDb *db) {
     return count;
 }
 
+int db_file_count(GtklipDb *db) {
+    sqlite3_stmt *stmt = NULL;
+    int rc = sqlite3_prepare_v2(db->db, "SELECT COUNT(*) FROM files", -1, &stmt, NULL);
+    if (rc != SQLITE_OK) {
+        return 0;
+    }
+    int count = 0;
+    if (sqlite3_step(stmt) == SQLITE_ROW) {
+        count = sqlite3_column_int(stmt, 0);
+    }
+    sqlite3_finalize(stmt);
+    return count;
+}
+
 gboolean db_meta_set(GtklipDb *db, const char *key, const char *value, GError **error) {
     sqlite3_stmt *stmt = NULL;
     const char *sql = "INSERT INTO meta (key, value) VALUES (?, ?) "

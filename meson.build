@@ -127,7 +127,7 @@ install_data(
 
 executable(
   'gtklip',
-  sources: ['src/main.c', 'src/model_download.c', 'src/ui/window.c', 'src/ui/search_bar.c', 'src/ui/color_scheme.c', core],
+  sources: ['src/main.c', 'src/model_download.c', 'src/ui/window.c', 'src/ui/search_bar.c', 'src/ui/color_scheme.c', 'src/ui/onboarding.c', core],
   include_directories: inc,
   dependencies: [gtk, pixbuf, glib, sqlite, soup, ort, whisper, libm],
   build_rpath: ort_rpath,

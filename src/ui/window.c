@@ -15,6 +15,7 @@
 #include "search/ivf.h"
 #include "search/search.h"
 #include "ui/search_bar.h"
+#include "ui/onboarding.h"
 
 #include <string.h>
 
@@ -84,6 +85,7 @@ typedef struct {
     GtkWidget *dl_bar;
     GtklipModelDownload *dl_download;
     gboolean dl_active;
+    GtkWidget *onboarding;
 } AppState;
 
 enum { JOB_FRAMES = 1, JOB_TEXT = 2, JOB_BOTH = 3, JOB_REMOVE = 4, JOB_REVEAL = 5 };
@@ -2086,6 +2088,45 @@ static void state_free(gpointer data) {
     g_free(state);
 }
 
+/* ---------- first-run onboarding ---------- */
+
+static gboolean onboarding_should_show(AppState *state) {
+    if (state->db == NULL) {
+        return FALSE;
+    }
+    g_autofree char *seen = db_meta_get(state->db, "onboarding_seen");
+    if (seen != NULL) {
+        return FALSE;
+    }
+    return db_file_count(state->db) == 0;
+}
+
+static void mark_onboarding_seen(AppState *state) {
+    if (state->db == NULL) {
+        return;
+    }
+    GError *error = NULL;
+    if (!db_meta_set(state->db, "onboarding_seen", "1", &error)) {
+        g_warning("[onboarding] no se pudo guardar la marca: %s",
+                  error != NULL ? error->message : "error desconocido");
+        g_clear_error(&error);
+    }
+}
+
+static void on_onboarding_done(gpointer user_data) {
+    AppState *state = user_data;
+    mark_onboarding_seen(state);
+    if (state->onboarding != NULL) {
+        gtk_widget_set_visible(state->onboarding, FALSE);
+    }
+}
+
+static void maybe_show_onboarding(AppState *state) {
+    if (state->onboarding != NULL && !gtk_widget_get_visible(state->onboarding) && onboarding_should_show(state)) {
+        gtk_widget_set_visible(state->onboarding, TRUE);
+    }
+}
+
 /* ---------- first-run model download ---------- */
 
 static void dl_progress(const char *label, double fraction, gpointer user_data) {
@@ -2109,6 +2150,7 @@ static void dl_done(gboolean ok, const char *error_message, gpointer user_data) 
         state->models_dir = gtklip_models_dir();
         refresh_idle_status(state);
         set_status(state, "Modelos listos. Ya podés indexar y buscar.");
+        maybe_show_onboarding(state);
     } else {
         set_status(state, gtklip_ui_error("model-download", NULL,
                                           error_message != NULL ? error_message
@@ -2344,6 +2386,10 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
     state->dl_overlay = dim;
     gtk_widget_set_visible(dim, FALSE);
     gtk_overlay_add_overlay(GTK_OVERLAY(overlay), dim);
+
+    state->onboarding = gtklip_onboarding_new(on_onboarding_done, state);
+    gtk_widget_set_visible(state->onboarding, FALSE);
+    gtk_overlay_add_overlay(GTK_OVERLAY(overlay), state->onboarding);
     gtk_window_set_child(GTK_WINDOW(window), overlay);
 
     if (state->db == NULL) {
@@ -2354,9 +2400,12 @@ GtkWidget *gtklip_window_new(GtkApplication *app) {
         refresh_idle_status(state);
     }
 
-    if (!gtklip_models_ready(state->models_dir, MODELS_VISION_TEXT) ||
-        !gtklip_models_ready(state->models_dir, MODELS_VOICE)) {
+    gboolean models_ready = gtklip_models_ready(state->models_dir, MODELS_VISION_TEXT) &&
+                            gtklip_models_ready(state->models_dir, MODELS_VOICE);
+    if (!models_ready) {
         start_model_download(state);
+    } else {
+        maybe_show_onboarding(state);
     }
     return window;
 }

@@ -17,16 +17,18 @@ static void on_quit(GSimpleAction *action, GVariant *parameter, gpointer user_da
     g_application_quit(G_APPLICATION(app));
 }
 
-static void add_download_css(void) {
-    static const char *download_css =
+static void add_app_css(void) {
+    static const char *app_css =
         ".model-download-dim { background-color: alpha(black, 0.55); }"
         ".model-download-card { background-color: @window_bg_color; border-radius: 12px; padding: 20px; box-shadow: 0 "
-        "4px 18px alpha(black, 0.35); }";
+        "4px 18px alpha(black, 0.35); }"
+        ".onboarding-stage { background-color: alpha(black, 0.16); border-radius: 10px; }"
+        ".onboarding-play { color: white; }";
     GtkCssProvider *css = gtk_css_provider_new();
 #if GTK_CHECK_VERSION(4, 12, 0)
-    gtk_css_provider_load_from_string(css, download_css);
+    gtk_css_provider_load_from_string(css, app_css);
 #else
-    gtk_css_provider_load_from_data(css, download_css, -1);
+    gtk_css_provider_load_from_data(css, app_css, -1);
 #endif
     gtk_style_context_add_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(css),
                                                GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
@@ -36,7 +38,7 @@ static void add_download_css(void) {
 static void activate(GtkApplication *app, gpointer user_data) {
     (void)user_data;
     gtklip_color_scheme_install(app);
-    add_download_css();
+    add_app_css();
     GtkWidget *window = gtklip_window_new(app);
     gtk_window_present(GTK_WINDOW(window));
 }
