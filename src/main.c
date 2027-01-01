@@ -39,6 +39,11 @@ static void activate(GtkApplication *app, gpointer user_data) {
     (void)user_data;
     gtklip_color_scheme_install(app);
     add_app_css();
+    GtkWindow *existing = gtk_application_get_active_window(app);
+    if (existing != NULL) {
+        gtk_window_present(existing);
+        return;
+    }
     GtkWidget *window = gtklip_window_new(app);
     gtk_window_present(GTK_WINDOW(window));
 }
