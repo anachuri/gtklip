@@ -276,6 +276,16 @@ static void open_video(AppState *state, const SearchHit *hit) {
     if (sandboxed && g_find_program_in_path("flatpak-spawn") == NULL) {
         sandboxed = FALSE;
     }
+    /* Bundled mpv inside the Flatpak: guaranteed to exist in the sandbox and
+       to honor --start, unlike host players that need flatpak-spawn. */
+    if (sandboxed && !opened && g_file_test("/app/bin/mpv", G_FILE_TEST_IS_EXECUTABLE)) {
+        g_autofree char *a1 = g_strdup_printf("--start=%s", start);
+        char *argv[] = {"/app/bin/mpv", a1, (char *)hit->file_path, NULL};
+        opened = try_spawn(argv, &error);
+        if (!opened) {
+            g_clear_error(&error);
+        }
+    }
     for (guint i = 0; i < G_N_ELEMENTS(PLAYER_SPECS) && !opened; i++) {
         opened = open_with_player(&PLAYER_SPECS[i], start, hit->file_path, sandboxed, &error);
         if (!opened) {

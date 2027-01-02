@@ -78,15 +78,107 @@ modules:
   # libs no libres). La app los ejecuta como subprocesos para extraer frames,
   # audio y previews. Los codecs GPL (x264/x265/fdk-aac) no están; si se
   # necesitan, la extensión org.freedesktop.Platform.ffmpeg-full es opt-in.
+  # --enable-shared/--disable-static: las .so las comparten ffmpeg, ffprobe y
+  # mpv (antes se instalaban ~190 MB de .a estáticas que nadie usaba).
   - name: ffmpeg
     buildsystem: simple
     build-commands:
-      - cd ffmpeg-7.1.1 && ./configure --prefix=/app --disable-doc --disable-ffplay --disable-gpl --disable-nonfree --enable-libdav1d && make -j"$(nproc)" && make install
+      - cd ffmpeg-7.1.1 && ./configure --prefix=/app --disable-doc --disable-ffplay --disable-gpl --disable-nonfree --enable-libdav1d --enable-shared --disable-static && make -j"$(nproc)" && make install
     sources:
       - type: archive
         strip-components: 0
         url: https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
         sha256: 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
+
+  # LuaJIT: runtime de scripts de mpv (OSC, keybindings, etc.)
+  - name: luajit
+    no-autogen: true
+    make-args:
+      - BUILDMODE=dynamic
+      - PREFIX=${FLATPAK_DEST}
+    make-install-args:
+      - PREFIX=${FLATPAK_DEST}
+    sources:
+      - type: git
+        url: https://github.com/openresty/luajit2.git
+        tag: v2.1-20261117
+        commit: 2769af8852a4b32687dfdfc55040c4cb4e6a8417
+    cleanup:
+      - /bin
+      - /include
+      - /lib/pkgconfig
+      - /share/man
+
+  # libass: renderizado de subtítulos para mpv (usa harfbuzz/fontconfig/fribidi
+  # del SDK de GNOME)
+  - name: libass
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+    config-opts:
+      - --disable-static
+      - --enable-asm
+      - --enable-harfbuzz
+      - --enable-fontconfig
+    sources:
+      - type: git
+        url: https://github.com/libass/libass.git
+        tag: 0.17.5
+        commit: 4a05d8127f525943ebf45fdc6497c9e665947f0d
+
+  # libdisplay-info + hwdata: metadatos de color del monitor, los necesita
+  # libplacebo para vo=gpu
+  - name: libdisplay-info
+    buildsystem: meson
+    sources:
+      - type: archive
+        url: https://gitlab.freedesktop.org/emersion/libdisplay-info/-/releases/0.4.0/downloads/libdisplay-info-0.4.0.tar.xz
+        sha256: 43b180baa143e2035654759d84e2b2f5ee77d5fe817c423838c7fe59c0d68459
+    modules:
+      - name: hwdata
+        buildsystem: autotools
+        sources:
+          - type: archive
+            archive-type: tar
+            url: https://api.github.com/repos/vcrhonek/hwdata/tarball/v0.414
+            sha256: 9e0f07fdc6c10582664eed4f924ad534b3ac7bdf172a70307b8a50b006e0bc74
+
+  # libplacebo: motor de renderizado GPU de mpv (vo=gpu). vulkan+shaderc como
+  # en el manifest de io.mpv.Mpv en Flathub.
+  - name: libplacebo
+    buildsystem: meson
+    config-opts:
+      - -Dvulkan=enabled
+      - -Dshaderc=enabled
+    cleanup:
+      - /include
+      - /lib/pkgconfig
+    sources:
+      - type: git
+        url: https://code.videolan.org/videolan/libplacebo.git
+        tag: v7.387.0
+        commit: 275f7dea27924cdd34ab2e6c20e448b6bc4fab65
+
+  # mpv: reproductor embebido para abrir resultados en el timestamp del hit.
+  # Build minimalista — las features extra (DVD, BluRay, VapourSynth, etc.)
+  # quedan en auto y se desactivan solas por falta de dependencias.
+  # NOTA: ninja -j1 es por builds locales con poca RAM; en Flathub se puede
+  # usar -j"$(nproc)" o buildsystem: meson directamente.
+  - name: mpv
+    buildsystem: simple
+    build-commands:
+      - meson setup build --prefix=/app -Dbuildtype=release -Dwerror=false -Dcplayer=true -Dlibmpv=false -Djavascript=disabled
+      - ninja -C build -j1
+      - meson install -C build
+    build-options:
+      env:
+        # Para que mpv encuentre los .pc de ffmpeg y libplacebo en /app/lib.
+        PKG_CONFIG_PATH: /app/lib/pkgconfig
+    sources:
+      - type: git
+        url: https://github.com/mpv-player/mpv.git
+        tag: v0.41.0
+        commit: 41f6a645068483470267271e1d09966ca3b9f413
 
   - name: gtklip
     buildsystem: meson
